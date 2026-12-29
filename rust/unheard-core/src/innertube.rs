@@ -1549,16 +1549,22 @@ pub fn resolve_audio_stream_excluding(
                     ) {
                         Ok(stream) => return Ok(stream),
                         Err(playability) => {
-                            last_playability = format!("[{}] {}", profile.name, playability);
+                            if last_playability == "UNPLAYABLE" || !playability.contains("UNKNOWN") {
+                                last_playability = format!("[{}] {}", profile.name, playability);
+                            }
                         }
                     }
                 }
             }
             Ok(resp) => {
-                last_playability = format!("[{}] HTTP {}", profile.name, resp.status().as_u16());
+                if last_playability == "UNPLAYABLE" {
+                    last_playability = format!("[{}] HTTP {}", profile.name, resp.status().as_u16());
+                }
             }
             Err(e) => {
-                last_playability = format!("NETWORK: {}", e);
+                if last_playability == "UNPLAYABLE" {
+                    last_playability = format!("NETWORK: {}", e);
+                }
             }
         }
     }
@@ -1652,10 +1658,17 @@ mod tests {
 
     #[test]
     fn live_resolves_public_video_and_verifies_http_206_audio_bytes() {
-        // Integration diagnostic against a real public YouTube Music track ("7wtfhZwyrcc")
+        // Integration diagnostic against a real public YouTube Music track ("7wtfhZwyrcc").
+        // Note: GitHub Actions runs on Microsoft Azure datacenter IPs where YouTube blocks
+        // unauthenticated requests with LOGIN_REQUIRED ("Sign in to confirm you're not a bot").
+        let is_ci_datacenter = std::env::var("GITHUB_ACTIONS").is_ok();
         let resolved = match resolve_audio_stream("7wtfhZwyrcc".to_string(), None) {
             Ok(s) => s,
-            Err(CoreError::Network { .. }) => return, // allow offline sandboxed test runs
+            Err(CoreError::Network { .. }) => return,
+            Err(CoreError::NotFound { ref reason }) if is_ci_datacenter => {
+                eprintln!("Skipping live googlevideo probe on CI datacenter IP: {}", reason);
+                return;
+            }
             Err(other) => panic!("Live resolve_audio_stream failed: {:?}", other),
         };
 
