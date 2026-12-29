@@ -1,0 +1,22 @@
+# Build outputs
+build/
+app/build/
+.gradle/
+local.properties
+dist/
+
+# Rust build outputs
+rust/target/
+rust/**/target/
+
+# Generated native libs & UniFFI Kotlin bindings (generated at build time)
+app/src/main/jniLibs/
+app/src/main/java/uniffi/
+app/src/main/java/com/chose/unheard/core/
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+*.keystore
+*.jks
