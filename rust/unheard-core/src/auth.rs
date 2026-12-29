@@ -68,12 +68,12 @@ pub fn normalize_unheard_token(raw: &str) -> Result<String, CoreError> {
     let cleaned = raw.trim().to_uppercase();
     if cleaned.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "Token cannot be empty".to_string(),
+            reason: "Token cannot be empty".to_string(),
         });
     }
     if !TOKEN_RE.is_match(&cleaned) {
         return Err(CoreError::InvalidInput {
-            message: "Token must match UNH-XXXX-XXXX format".to_string(),
+            reason: "Token must match UNH-XXXX-XXXX format".to_string(),
         });
     }
     Ok(cleaned)
@@ -93,24 +93,24 @@ pub(crate) fn verify_unheard_token_with_base(
         .header("Accept", "application/json")
         .send()
         .map_err(|e| CoreError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     let status = response.status().as_u16();
     let body = response.text().map_err(|e| CoreError::Network {
-        message: e.to_string(),
+        reason: e.to_string(),
     })?;
 
     match status {
         200..=299 => serde_json::from_str::<UnheardProfile>(&body).map_err(|e| CoreError::Parse {
-            message: format!("Invalid profile JSON: {}", e),
+            reason: format!("Invalid profile JSON: {}", e),
         }),
         401 | 403 => Err(CoreError::Unauthorized {
-            message: extract_error_message(&body, "Invalid Unheard token"),
+            reason: extract_error_message(&body, "Invalid Unheard token"),
         }),
         _ => Err(CoreError::Api {
             status,
-            message: extract_error_message(&body, "Failed to verify Unheard token"),
+            reason: extract_error_message(&body, "Failed to verify Unheard token"),
         }),
     }
 }
@@ -123,7 +123,7 @@ pub(crate) fn register_unheard_account_with_base(
     let cleaned_username = username.trim().trim_start_matches('@').to_string();
     if !USERNAME_RE.is_match(&cleaned_username) {
         return Err(CoreError::InvalidInput {
-            message: "Username must be 3 to 20 characters (letters, numbers, and underscores only)"
+            reason: "Username must be 3 to 20 characters (letters, numbers, and underscores only)"
                 .to_string(),
         });
     }
@@ -133,7 +133,7 @@ pub(crate) fn register_unheard_account_with_base(
             let lowered = raw.trim().to_lowercase();
             if !VALID_PRESETS.contains(&lowered.as_str()) {
                 return Err(CoreError::InvalidInput {
-                    message: format!("Unsupported avatar_preset: {}", lowered),
+                    reason: format!("Unsupported avatar_preset: {}", lowered),
                 });
             }
             Some(lowered)
@@ -153,29 +153,29 @@ pub(crate) fn register_unheard_account_with_base(
         .json(&payload)
         .send()
         .map_err(|e| CoreError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     let status = response.status().as_u16();
     let body = response.text().map_err(|e| CoreError::Network {
-        message: e.to_string(),
+        reason: e.to_string(),
     })?;
 
     match status {
         200..=299 => {
             let parsed: RawRegisterResponse =
                 serde_json::from_str(&body).map_err(|e| CoreError::Parse {
-                    message: format!("Invalid registration JSON: {}", e),
+                    reason: format!("Invalid registration JSON: {}", e),
                 })?;
             let profile = if let Some(user) = parsed.user {
                 user
             } else {
                 UnheardProfile {
                     id: parsed.id.ok_or_else(|| CoreError::Parse {
-                        message: "Missing user id".to_string(),
+                        reason: "Missing user id".to_string(),
                     })?,
                     username: parsed.username.ok_or_else(|| CoreError::Parse {
-                        message: "Missing username".to_string(),
+                        reason: "Missing username".to_string(),
                     })?,
                     avatar_url: parsed.avatar_url,
                 }
@@ -186,14 +186,14 @@ pub(crate) fn register_unheard_account_with_base(
             })
         }
         400 => Err(CoreError::InvalidInput {
-            message: extract_error_message(&body, "Invalid registration input"),
+            reason: extract_error_message(&body, "Invalid registration input"),
         }),
         409 => Err(CoreError::Conflict {
-            message: extract_error_message(&body, "Username is already taken"),
+            reason: extract_error_message(&body, "Username is already taken"),
         }),
         _ => Err(CoreError::Api {
             status,
-            message: extract_error_message(&body, "Failed to register Unheard account"),
+            reason: extract_error_message(&body, "Failed to register Unheard account"),
         }),
     }
 }

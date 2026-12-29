@@ -64,7 +64,7 @@ pub fn innertube_search(query: String, filter: SearchFilter) -> Result<SearchRes
     let cleaned = query.trim();
     if cleaned.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "Search query cannot be empty".to_string(),
+            reason: "Search query cannot be empty".to_string(),
         });
     }
     Err(CoreError::NotImplemented {
@@ -77,7 +77,7 @@ pub fn innertube_resolve_stream(video_id: String) -> Result<StreamInfo, CoreErro
     let cleaned = video_id.trim();
     if cleaned.len() != 11 {
         return Err(CoreError::InvalidInput {
-            message: "YouTube video_id must be 11 characters".to_string(),
+            reason: "YouTube video_id must be 11 characters".to_string(),
         });
     }
     Err(CoreError::NotImplemented {

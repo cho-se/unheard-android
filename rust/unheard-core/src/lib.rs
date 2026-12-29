@@ -9,18 +9,18 @@ uniffi::setup_scaffolding!();
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
-    #[error("Invalid input: {message}")]
-    InvalidInput { message: String },
-    #[error("Unauthorized: {message}")]
-    Unauthorized { message: String },
-    #[error("Conflict: {message}")]
-    Conflict { message: String },
-    #[error("Network error: {message}")]
-    Network { message: String },
-    #[error("API error ({status}): {message}")]
-    Api { status: u16, message: String },
-    #[error("Parse error: {message}")]
-    Parse { message: String },
+    #[error("Invalid input: {reason}")]
+    InvalidInput { reason: String },
+    #[error("Unauthorized: {reason}")]
+    Unauthorized { reason: String },
+    #[error("Conflict: {reason}")]
+    Conflict { reason: String },
+    #[error("Network error: {reason}")]
+    Network { reason: String },
+    #[error("API error ({status}): {reason}")]
+    Api { status: u16, reason: String },
+    #[error("Parse error: {reason}")]
+    Parse { reason: String },
     #[error("Not implemented yet: {feature}")]
     NotImplemented { feature: String },
 }
@@ -31,7 +31,7 @@ pub(crate) fn build_http_client(timeout_secs: u64) -> Result<reqwest::blocking::
         .user_agent("Unheard-Android/0.1.0 (Rust; UniFFI)")
         .build()
         .map_err(|e| CoreError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })
 }
 

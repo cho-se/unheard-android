@@ -84,7 +84,7 @@ pub(crate) fn validate_gemini_key_with_base(
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "Gemini API key cannot be empty".to_string(),
+            reason: "Gemini API key cannot be empty".to_string(),
         });
     }
 
@@ -95,7 +95,7 @@ pub(crate) fn validate_gemini_key_with_base(
         .header("x-goog-api-key", trimmed)
         .send()
         .map_err(|e| CoreError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     match response.status().as_u16() {
@@ -103,7 +103,7 @@ pub(crate) fn validate_gemini_key_with_base(
         400 | 401 | 403 => Ok(false),
         status => Err(CoreError::Api {
             status,
-            message: "Unexpected status from Gemini API".to_string(),
+            reason: "Unexpected status from Gemini API".to_string(),
         }),
     }
 }
@@ -115,7 +115,7 @@ pub(crate) fn validate_openrouter_key_with_base(
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "OpenRouter API key cannot be empty".to_string(),
+            reason: "OpenRouter API key cannot be empty".to_string(),
         });
     }
 
@@ -128,7 +128,7 @@ pub(crate) fn validate_openrouter_key_with_base(
         .header("X-Title", "Unheard Android")
         .send()
         .map_err(|e| CoreError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     match response.status().as_u16() {
@@ -136,7 +136,7 @@ pub(crate) fn validate_openrouter_key_with_base(
         401 | 403 => Ok(false),
         status => Err(CoreError::Api {
             status,
-            message: "Unexpected status from OpenRouter API".to_string(),
+            reason: "Unexpected status from OpenRouter API".to_string(),
         }),
     }
 }
@@ -150,7 +150,7 @@ pub(crate) fn exchange_openrouter_pkce_with_base(
     let verifier_trimmed = code_verifier.trim();
     if code_trimmed.is_empty() || verifier_trimmed.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "PKCE code and code_verifier are required".to_string(),
+            reason: "PKCE code and code_verifier are required".to_string(),
         });
     }
 
@@ -165,31 +165,31 @@ pub(crate) fn exchange_openrouter_pkce_with_base(
         })
         .send()
         .map_err(|e| CoreError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     let status = response.status().as_u16();
     let body = response.text().map_err(|e| CoreError::Network {
-        message: e.to_string(),
+        reason: e.to_string(),
     })?;
 
     if !(200..=299).contains(&status) {
         return Err(CoreError::Api {
             status,
-            message: format!("OpenRouter PKCE exchange failed ({})", status),
+            reason: format!("OpenRouter PKCE exchange failed ({})", status),
         });
     }
 
     let parsed: OpenRouterPkceResponse =
         serde_json::from_str(&body).map_err(|e| CoreError::Parse {
-            message: format!("Invalid PKCE response JSON: {}", e),
+            reason: format!("Invalid PKCE response JSON: {}", e),
         })?;
 
     parsed
         .key
         .filter(|k| !k.trim().is_empty())
         .ok_or_else(|| CoreError::Parse {
-            message: "OpenRouter PKCE response did not include an API key".to_string(),
+            reason: "OpenRouter PKCE response did not include an API key".to_string(),
         })
 }
 
@@ -203,18 +203,18 @@ pub(crate) fn translate_lyrics_with_base(
     let key = api_key.trim();
     if key.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "API key cannot be empty".to_string(),
+            reason: "API key cannot be empty".to_string(),
         });
     }
     if lyrics_text.trim().is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "Lyrics text cannot be empty".to_string(),
+            reason: "Lyrics text cannot be empty".to_string(),
         });
     }
     let lang = target_lang.trim();
     if lang.is_empty() {
         return Err(CoreError::InvalidInput {
-            message: "Target language cannot be empty".to_string(),
+            reason: "Target language cannot be empty".to_string(),
         });
     }
 
@@ -247,29 +247,29 @@ pub(crate) fn translate_lyrics_with_base(
                 .json(&req_body)
                 .send()
                 .map_err(|e| CoreError::Network {
-                    message: e.to_string(),
+                    reason: e.to_string(),
                 })?;
 
             let status = resp.status().as_u16();
             let body = resp.text().map_err(|e| CoreError::Network {
-                message: e.to_string(),
+                reason: e.to_string(),
             })?;
 
             if status == 401 || status == 403 {
                 return Err(CoreError::Unauthorized {
-                    message: "Invalid Gemini API key".to_string(),
+                    reason: "Invalid Gemini API key".to_string(),
                 });
             }
             if !(200..=299).contains(&status) {
                 return Err(CoreError::Api {
                     status,
-                    message: "Gemini translation request failed".to_string(),
+                    reason: "Gemini translation request failed".to_string(),
                 });
             }
 
             let parsed: GeminiGenerateResponse =
                 serde_json::from_str(&body).map_err(|e| CoreError::Parse {
-                    message: format!("Invalid Gemini JSON: {}", e),
+                    reason: format!("Invalid Gemini JSON: {}", e),
                 })?;
 
             let text = parsed
@@ -280,7 +280,7 @@ pub(crate) fn translate_lyrics_with_base(
                 .map(|p| p.text.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| CoreError::Parse {
-                    message: "Empty translation returned by Gemini".to_string(),
+                    reason: "Empty translation returned by Gemini".to_string(),
                 })?;
 
             Ok(text)
@@ -309,29 +309,29 @@ pub(crate) fn translate_lyrics_with_base(
                 .json(&req_body)
                 .send()
                 .map_err(|e| CoreError::Network {
-                    message: e.to_string(),
+                    reason: e.to_string(),
                 })?;
 
             let status = resp.status().as_u16();
             let body = resp.text().map_err(|e| CoreError::Network {
-                message: e.to_string(),
+                reason: e.to_string(),
             })?;
 
             if status == 401 || status == 403 {
                 return Err(CoreError::Unauthorized {
-                    message: "Invalid OpenRouter API key".to_string(),
+                    reason: "Invalid OpenRouter API key".to_string(),
                 });
             }
             if !(200..=299).contains(&status) {
                 return Err(CoreError::Api {
                     status,
-                    message: "OpenRouter translation request failed".to_string(),
+                    reason: "OpenRouter translation request failed".to_string(),
                 });
             }
 
             let parsed: OpenRouterChatResponse =
                 serde_json::from_str(&body).map_err(|e| CoreError::Parse {
-                    message: format!("Invalid OpenRouter JSON: {}", e),
+                    reason: format!("Invalid OpenRouter JSON: {}", e),
                 })?;
 
             let text = parsed
@@ -342,7 +342,7 @@ pub(crate) fn translate_lyrics_with_base(
                 .map(|t| t.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| CoreError::Parse {
-                    message: "Empty translation returned by OpenRouter".to_string(),
+                    reason: "Empty translation returned by OpenRouter".to_string(),
                 })?;
 
             Ok(text)

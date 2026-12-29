@@ -84,7 +84,7 @@ fun formatUnheardTokenInput(raw: String): String {
 }
 
 /**
- * Screen 4 — Iniciar sesión (based faithfully on Iniciar sesion/*.jpeg across all 3 styles).
+ * Screen 4 — Iniciar sesión (based faithfully on Iniciar sesion/{Material, Simple, Neo-brutalista}.jpeg).
  * - Unheard account card: live UNH-XXXX-XXXX verification via Rust unheard-core + quick passwordless registration.
  * - Google / YouTube Music card: "Vamos ↗" button opening integrated WebView -> local encrypted session cookies.
  * - "Continuar" enabled when >= 1 account is connected; "Prefiero no hacerlo" continues without signing in.

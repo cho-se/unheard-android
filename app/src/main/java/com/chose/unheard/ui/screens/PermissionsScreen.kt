@@ -115,7 +115,7 @@ private fun openAppNotificationSettings(context: Context) {
 }
 
 /**
- * Screen 3 — Permisos de Android (based faithfully on Permisos/*.jpeg across all 3 styles).
+ * Screen 3 — Permisos de Android (based faithfully on Permisos/{Material, Simple, Neo-brutalista}.jpeg).
  * Requests ONLY real streaming permissions (NO local audio storage):
  * - Unrestricted background playback (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
  * - Media notifications (POST_NOTIFICATIONS on Android 13+)
