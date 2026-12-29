@@ -436,11 +436,11 @@ private fun SearchTabContent(
     val focusManager = LocalFocusManager.current
 
     val filters = listOf(
-        SearchFilter.All to strings.filterAll,
-        SearchFilter.Songs to strings.filterSongs,
-        SearchFilter.Albums to strings.filterAlbums,
-        SearchFilter.Artists to strings.filterArtists,
-        SearchFilter.Playlists to strings.filterPlaylists,
+        SearchFilter.ALL to strings.filterAll,
+        SearchFilter.SONGS to strings.filterSongs,
+        SearchFilter.ALBUMS to strings.filterAlbums,
+        SearchFilter.ARTISTS to strings.filterArtists,
+        SearchFilter.PLAYLISTS to strings.filterPlaylists,
     )
 
     Column(

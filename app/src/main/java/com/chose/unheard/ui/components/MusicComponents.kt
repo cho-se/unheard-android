@@ -213,7 +213,7 @@ fun CollectionCardItem(
     val tokens = LocalUnheardTokens.current
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
     val interactionSource = remember { MutableInteractionSource() }
-    val isArtist = item.kind == MediaItemKind.Artist
+    val isArtist = item.kind == MediaItemKind.ARTIST
 
     val artShape = when {
         isBrutal -> RoundedCornerShape(0.dp)

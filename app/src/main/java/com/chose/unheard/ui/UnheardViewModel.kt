@@ -57,7 +57,7 @@ data class HomeUiState(
 
 data class SearchUiState(
     val query: String = "",
-    val filter: SearchFilter = SearchFilter.All,
+    val filter: SearchFilter = SearchFilter.ALL,
     val suggestions: List<String> = emptyList(),
     val isSearching: Boolean = false,
     val tracks: List<Track> = emptyList(),
