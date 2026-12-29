@@ -43,8 +43,9 @@ pub fn unheard_core_version() -> String {
 pub use auth::{register_unheard_account, verify_unheard_token, RegisterResponse, UnheardProfile};
 pub use innertube::{
     get_browse_details, get_home_feed, get_search_suggestions, get_up_next, get_user_library,
-    resolve_audio_stream, search_music, AudioCodec, BrowseDetails, HomeFeed, HomeSection,
-    MediaCollectionItem, MediaItemKind, SearchFilter, SearchResult, StreamInfo, Thumbnail, Track,
+    resolve_audio_stream, resolve_audio_stream_excluding, search_music, AudioCodec, BrowseDetails,
+    HomeFeed, HomeSection, MediaCollectionItem, MediaItemKind, SearchFilter, SearchResult,
+    StreamInfo, Thumbnail, Track,
 };
 pub use lrc::{
     detect_enhanced_lrc, find_active_line_index, parse_lrc, strip_lrc_timestamps, LrcLine,

@@ -30,7 +30,7 @@ class UnheardApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .bitmapConfig(Bitmap.Config.RGB_565)
-            .crossfade(160)
+            .crossfade(220)
             .respectCacheHeaders(false)
             .build()
     }

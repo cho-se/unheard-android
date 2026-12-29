@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.chose.unheard.core.Thumbnail
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.net.UnknownHostException
 
 data class PlaybackUiState(
     val currentTrack: Track? = null,
@@ -40,9 +42,6 @@ data class PlaybackUiState(
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val errorMessage: String? = null,
 ) {
-    /**
-     * Exact 60fps interpolated playback position in seconds without polling ExoPlayer every 16ms.
-     */
     fun interpolatedPositionSec(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Double {
         val liveMs = if (isPlaying && !isBuffering) {
             (positionMs + (nowElapsedMs - positionAnchorElapsedMs).coerceAtLeast(0L))
@@ -61,6 +60,9 @@ class PlayerController(
     private val appContext = context.applicationContext
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var isConnecting: Boolean = false
+    private var pendingCommand: ((MediaController) -> Unit)? = null
+    private var pendingRadioAppend: Pair<String, List<Track>>? = null
     private var tickerJob: Job? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
@@ -71,6 +73,9 @@ class PlayerController(
     }
 
     private fun connectService() {
+        if (controller != null || isConnecting) return
+        isConnecting = true
+
         val token = SessionToken(
             appContext,
             ComponentName(appContext, UnheardPlaybackService::class.java)
@@ -79,12 +84,32 @@ class PlayerController(
         controllerFuture = future
         future.addListener(
             {
-                runCatching { future.get() }.onSuccess { mc ->
-                    controller = mc
-                    attachListener(mc)
-                    syncFullSnapshot(mc)
-                    updateProgressTicker(mc.isPlaying)
-                }
+                isConnecting = false
+                runCatching { future.get() }
+                    .onSuccess { mc ->
+                        controller = mc
+                        attachListener(mc)
+                        val queued = pendingCommand
+                        pendingCommand = null
+                        if (queued != null) {
+                            queued.invoke(mc)
+                        } else {
+                            syncFullSnapshot(mc)
+                        }
+                        pendingRadioAppend?.let { (vid, tracks) ->
+                            pendingRadioAppend = null
+                            appendRadioQueue(vid, tracks)
+                        }
+                        updateProgressTicker(mc.isPlaying)
+                    }
+                    .onFailure { err ->
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                errorMessage = "Error de servicio (${err.javaClass.simpleName})"
+                            )
+                        }
+                    }
             },
             ContextCompat.getMainExecutor(appContext)
         )
@@ -122,14 +147,46 @@ class PlayerController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val shortReason = formatShortPlaybackError(error)
                 _state.update {
                     it.copy(
+                        isPlaying = false,
                         isBuffering = false,
-                        errorMessage = error.localizedMessage ?: "Playback error"
+                        errorMessage = shortReason
                     )
                 }
             }
         })
+    }
+
+    private fun formatShortPlaybackError(error: PlaybackException): String {
+        var cursor: Throwable? = error
+        while (cursor != null) {
+            when (cursor) {
+                is UnheardStreamException -> return cursor.technicalTag
+                is HttpDataSource.InvalidResponseCodeException -> return "HTTP ${cursor.responseCode}"
+                is UnknownHostException -> return "Sin red"
+            }
+            val msg = (cursor.message ?: "").uppercase()
+            when {
+                msg.contains("HTTP 403") || msg.contains("RESPONSE CODE: 403") -> return "HTTP 403"
+                msg.contains("LOGIN_REQUIRED") -> return "LOGIN_REQUIRED"
+                msg.contains("AGE_RESTRICTED") -> return "AGE_RESTRICTED"
+                msg.contains("UNPLAYABLE") -> return "UNPLAYABLE"
+                msg.contains("SIN RED") || msg.contains("UNABLE TO RESOLVE HOST") -> return "Sin red"
+            }
+            cursor = cursor.cause
+        }
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Sin red"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "HTTP 403"
+            else -> error.errorCodeName.removePrefix("ERROR_CODE_")
+        }
+    }
+
+    fun dismissError() {
+        _state.update { it.copy(errorMessage = null) }
     }
 
     private fun updateProgressTicker(playing: Boolean) {
@@ -137,7 +194,7 @@ class PlayerController(
         if (!playing) return
         tickerJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
-                delay(500L)
+                delay(450L)
                 val mc = controller ?: break
                 _state.update { prev ->
                     prev.copy(
@@ -160,13 +217,14 @@ class PlayerController(
         val currentIdx = mc.currentMediaItemIndex.coerceAtLeast(0)
         val activeTrack = mc.currentMediaItem?.let(::mediaItemToTrack)
             ?: items.getOrNull(currentIdx)
+            ?: _state.value.currentTrack
         val fallbackDurMs = (activeTrack?.durationSeconds?.toLong() ?: 0L) * 1000L
         val resolvedDurMs = mc.duration.takeIf { it > 0L } ?: fallbackDurMs
 
         _state.update {
             it.copy(
                 currentTrack = activeTrack,
-                queue = items,
+                queue = if (items.isNotEmpty()) items else it.queue,
                 currentIndex = currentIdx,
                 isPlaying = mc.isPlaying,
                 isBuffering = mc.playbackState == Player.STATE_BUFFERING,
@@ -175,7 +233,7 @@ class PlayerController(
                 positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
                 shuffleEnabled = mc.shuffleModeEnabled,
                 repeatMode = mc.repeatMode,
-                errorMessage = if (mc.playbackState == Player.STATE_READY) null else it.errorMessage
+                errorMessage = if (mc.playbackState == Player.STATE_READY || mc.isPlaying) null else it.errorMessage
             )
         }
     }
@@ -183,26 +241,54 @@ class PlayerController(
     fun playTracks(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
-        val mediaItems = tracks.map(::trackToMediaItem)
-        val mc = controller
-        if (mc == null) {
-            connectService()
-            return
+        val targetTrack = tracks[safeIdx]
+
+        // Immediate optimistic UI update so Mini-Player responds on the exact tap frame
+        _state.update {
+            it.copy(
+                currentTrack = targetTrack,
+                queue = tracks,
+                currentIndex = safeIdx,
+                isBuffering = true,
+                positionMs = 0L,
+                positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
+                durationMs = targetTrack.durationSeconds.toLong() * 1000L,
+                errorMessage = null
+            )
         }
-        mc.shuffleModeEnabled = shuffle
-        mc.setMediaItems(mediaItems, safeIdx, 0L)
-        mc.prepare()
-        mc.play()
-        syncFullSnapshot(mc)
+
+        val action: (MediaController) -> Unit = { mc ->
+            val mediaItems = tracks.map(::trackToMediaItem)
+            mc.shuffleModeEnabled = shuffle
+            mc.setMediaItems(mediaItems, safeIdx, 0L)
+            mc.prepare()
+            mc.play()
+            syncFullSnapshot(mc)
+        }
+
+        val mc = controller
+        if (mc != null) {
+            action(mc)
+        } else {
+            pendingCommand = action
+            connectService()
+        }
     }
 
     fun appendRadioQueue(currentVideoId: String, radioTracks: List<Track>) {
-        val mc = controller ?: return
-        if (mc.currentMediaItem?.mediaId != currentVideoId) return
+        val mc = controller
+        if (mc == null) {
+            pendingRadioAppend = currentVideoId to radioTracks
+            return
+        }
+        val activeId = mc.currentMediaItem?.mediaId ?: _state.value.currentTrack?.videoId
+        if (activeId != currentVideoId) return
+
         val existingIds = buildSet {
             for (i in 0 until mc.mediaItemCount) {
                 add(mc.getMediaItemAt(i).mediaId)
             }
+            add(currentVideoId)
         }
         val fresh = radioTracks
             .filter { it.videoId.length == 11 && it.videoId !in existingIds }
@@ -215,10 +301,20 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
-        val mc = controller ?: return
+        val mc = controller
+        if (mc == null) {
+            val current = _state.value.currentTrack
+            if (current != null) {
+                playTracks(_state.value.queue.ifEmpty { listOf(current) }, _state.value.currentIndex)
+            } else {
+                connectService()
+            }
+            return
+        }
         if (mc.isPlaying) {
             mc.pause()
         } else {
+            _state.update { it.copy(errorMessage = null) }
             if (mc.playbackState == Player.STATE_IDLE || mc.playbackState == Player.STATE_ENDED) {
                 if (mc.playbackState == Player.STATE_ENDED) mc.seekTo(0L)
                 mc.prepare()
@@ -242,23 +338,29 @@ class PlayerController(
     fun skipNext() {
         val mc = controller ?: return
         if (mc.hasNextMediaItem()) {
+            _state.update { it.copy(errorMessage = null, isBuffering = true) }
             mc.seekToNextMediaItem()
+            mc.play()
         }
     }
 
     fun skipPrevious() {
         val mc = controller ?: return
+        _state.update { it.copy(errorMessage = null) }
         if (mc.currentPosition > 3_500L || !mc.hasPreviousMediaItem()) {
             mc.seekTo(0L)
         } else {
             mc.seekToPreviousMediaItem()
+            mc.play()
         }
     }
 
     fun jumpToQueueIndex(index: Int) {
         val mc = controller ?: return
         if (index in 0 until mc.mediaItemCount) {
+            _state.update { it.copy(errorMessage = null, isBuffering = true) }
             mc.seekTo(index, 0L)
+            mc.prepare()
             mc.play()
         }
     }
@@ -281,6 +383,7 @@ class PlayerController(
         tickerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
+        isConnecting = false
     }
 
     private fun trackToMediaItem(track: Track): MediaItem {

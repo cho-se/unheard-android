@@ -1,5 +1,10 @@
 package com.chose.unheard.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,7 +31,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,12 +46,18 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.chose.unheard.core.BrowseDetails
 import com.chose.unheard.core.MediaCollectionItem
@@ -52,12 +68,135 @@ import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.themedInteractivePress
+import kotlin.math.sin
 
 fun formatMillisToClock(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L)
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return "%d:%02d".format(mins, secs)
+}
+
+/**
+ * Compact 52dp YouTube-Music-style Quick Pick row designed for 4-row horizontal columns on 720x1612 screens.
+ */
+@Composable
+fun QuickPickCompactRow(
+    track: Track,
+    isActiveTrack: Boolean,
+    isFavorite: Boolean,
+    onPlayClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalUnheardTokens.current
+    val haptics = LocalHapticFeedback.current
+    val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val thumbShape = RoundedCornerShape(
+        when (tokens.style) {
+            AppThemeStyle.EXPRESIVO -> 10.dp
+            AppThemeStyle.SIMPLE -> 6.dp
+            AppThemeStyle.BRUTALISTA -> 0.dp
+        }
+    )
+    val rowShape = RoundedCornerShape(
+        when (tokens.style) {
+            AppThemeStyle.EXPRESIVO -> 14.dp
+            AppThemeStyle.SIMPLE -> 10.dp
+            AppThemeStyle.BRUTALISTA -> 0.dp
+        }
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .themedInteractivePress(tokens.style, interactionSource, brutalOffset = 3.dp)
+            .clip(rowShape)
+            .background(
+                when {
+                    isActiveTrack && tokens.style == AppThemeStyle.EXPRESIVO -> Color(0xFF232329)
+                    isActiveTrack && tokens.style == AppThemeStyle.SIMPLE -> Color(0xFF111113)
+                    isActiveTrack && isBrutal -> Color(0xFF18181B)
+                    else -> Color.Transparent
+                },
+                rowShape
+            )
+            .let { mod ->
+                if (isActiveTrack) {
+                    mod.border(BorderStroke(if (isBrutal) 1.8.dp else 1.dp, tokens.borderStrong), rowShape)
+                } else {
+                    mod
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onPlayClick
+            )
+            .padding(horizontal = 6.dp, vertical = 5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(thumbShape)
+                .background(Color(0xFF18181C), thumbShape)
+                .let { mod ->
+                    if (isBrutal) mod.border(BorderStroke(1.5.dp, Color.White), thumbShape) else mod
+                }
+        ) {
+            AsyncImage(
+                model = track.bestThumbnailUrl(highRes = false),
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                color = tokens.textPrimary,
+                fontFamily = if (isBrutal) tokens.headingFont else tokens.bodyFont,
+                fontWeight = if (isActiveTrack) FontWeight.Bold else FontWeight.SemiBold,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = track.artist,
+                color = tokens.textSecondary,
+                fontFamily = tokens.bodyFont,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleFavorite()
+                }
+        ) {
+            HeartGlyph(
+                filled = isFavorite,
+                color = if (isFavorite) Color.White else tokens.textMuted,
+                size = 16.dp
+            )
+        }
+    }
 }
 
 @Composable
@@ -70,6 +209,7 @@ fun TrackRowItem(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalUnheardTokens.current
+    val haptics = LocalHapticFeedback.current
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
     val interactionSource = remember { MutableInteractionSource() }
     val thumbShape = RoundedCornerShape(
@@ -79,7 +219,6 @@ fun TrackRowItem(
             AppThemeStyle.BRUTALISTA -> 0.dp
         }
     )
-
     val rowShape = RoundedCornerShape(
         when (tokens.style) {
             AppThemeStyle.EXPRESIVO -> 16.dp
@@ -105,10 +244,7 @@ fun TrackRowItem(
             )
             .let { mod ->
                 if (isActiveTrack) {
-                    mod.border(
-                        BorderStroke(if (isBrutal) 2.dp else 1.dp, tokens.borderStrong),
-                        rowShape
-                    )
+                    mod.border(BorderStroke(if (isBrutal) 2.dp else 1.dp, tokens.borderStrong), rowShape)
                 } else {
                     mod
                 }
@@ -118,7 +254,7 @@ fun TrackRowItem(
                 indication = null,
                 onClick = onPlayClick
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
         Box(
             modifier = Modifier
@@ -191,19 +327,26 @@ fun TrackRowItem(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onToggleFavorite)
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleFavorite()
+                }
         ) {
             HeartGlyph(
                 filled = isFavorite,
                 color = if (isFavorite) Color.White else tokens.textMuted,
-                size = 18.dp
+                size = 17.dp
             )
         }
     }
 }
 
+/**
+ * Uniform 142dp 1:1 square shelf card (circular for Artists) with fixed 2-line caption height
+ * so horizontal LazyRows never clip or leave ragged gaps.
+ */
 @Composable
 fun CollectionCardItem(
     item: MediaCollectionItem,
@@ -218,16 +361,19 @@ fun CollectionCardItem(
     val artShape = when {
         isBrutal -> RoundedCornerShape(0.dp)
         isArtist -> CircleShape
-        tokens.style == AppThemeStyle.EXPRESIVO -> RoundedCornerShape(20.dp)
+        tokens.style == AppThemeStyle.EXPRESIVO -> RoundedCornerShape(18.dp)
         else -> RoundedCornerShape(12.dp)
     }
 
     val thumbUrl = item.thumbnails.maxByOrNull { it.width }?.url
         ?: item.thumbnails.lastOrNull()?.url.orEmpty()
 
+    val cardWidth = 142.dp
+
     Column(
+        horizontalAlignment = if (isArtist && !isBrutal) Alignment.CenterHorizontally else Alignment.Start,
         modifier = modifier
-            .width(136.dp)
+            .width(cardWidth)
             .themedInteractivePress(tokens.style, interactionSource, brutalOffset = 4.dp)
             .clickable(
                 interactionSource = interactionSource,
@@ -242,9 +388,9 @@ fun CollectionCardItem(
         ) {
             Box(
                 modifier = Modifier
-                    .size(132.dp)
+                    .size(if (isBrutal) 138.dp else cardWidth)
                     .clip(artShape)
-                    .background(Color(0xFF1A1A1E), artShape)
+                    .background(Color(0xFF19191D), artShape)
                     .border(
                         BorderStroke(
                             width = if (isBrutal) 2.dp else 1.dp,
@@ -262,28 +408,225 @@ fun CollectionCardItem(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(7.dp))
 
-        Text(
-            text = tokens.formatHeading(item.title),
-            color = tokens.textPrimary,
-            fontFamily = tokens.headingFont,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        if (item.subtitle.isNotBlank()) {
+        // Uniform 38dp 2-line caption block so every shelf item aligns cleanly
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+        ) {
             Text(
-                text = item.subtitle,
-                color = tokens.textMuted,
-                fontFamily = tokens.bodyFont,
-                fontSize = 12.sp,
-                maxLines = 1,
+                text = tokens.formatHeading(item.title),
+                color = tokens.textPrimary,
+                fontFamily = tokens.headingFont,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                maxLines = if (item.subtitle.isBlank()) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            if (item.subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item.subtitle,
+                    color = tokens.textMuted,
+                    fontFamily = tokens.bodyFont,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+    }
+}
+
+/**
+ * Lightweight GPU-only shimmer skeleton for initial Home load (modifies only graphicsLayer alpha, zero relayout).
+ */
+@Composable
+fun HomeSkeletonLoader(modifier: Modifier = Modifier) {
+    val tokens = LocalUnheardTokens.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
+    var clock by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    if (last != 0L) {
+                        clock = (clock + ((now - last).coerceAtMost(64_000_000L)) / 1_000_000_000f) % 60f
+                    }
+                    last = now
+                }
+            }
+        }
+    }
+
+    val tileShape = RoundedCornerShape(
+        when (tokens.style) {
+            AppThemeStyle.EXPRESIVO -> 14.dp
+            AppThemeStyle.SIMPLE -> 10.dp
+            AppThemeStyle.BRUTALISTA -> 0.dp
+        }
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(140.dp)
+                .height(18.dp)
+                .graphicsLayer { alpha = 0.35f + 0.20f * sin(clock * 3.4f) }
+                .clip(tileShape)
+                .background(Color(0xFF28282F))
+        )
+        Spacer(Modifier.height(12.dp))
+
+        repeat(4) { idx ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp)
+                    .graphicsLayer {
+                        alpha = 0.30f + 0.22f * sin(clock * 3.4f - idx * 0.45f)
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(tileShape)
+                        .background(Color(0xFF232329))
+                        .let { m -> if (isBrutal) m.border(BorderStroke(1.5.dp, Color(0xFF484850))) else m }
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .height(14.dp)
+                            .clip(tileShape)
+                            .background(Color(0xFF26262D))
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(11.dp)
+                            .clip(tileShape)
+                            .background(Color(0xFF1F1F25))
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(3) { idx ->
+                Column(
+                    modifier = Modifier
+                        .width(142.dp)
+                        .graphicsLayer {
+                            alpha = 0.28f + 0.20f * sin(clock * 3.2f - idx * 0.6f)
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(142.dp)
+                            .clip(tileShape)
+                            .background(Color(0xFF232329))
+                            .let { m -> if (isBrutal) m.border(BorderStroke(1.5.dp, Color(0xFF484850))) else m }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(104.dp)
+                            .height(13.dp)
+                            .clip(tileShape)
+                            .background(Color(0xFF26262D))
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact technical diagnostic banner displayed whenever a stream fails (403, UNPLAYABLE, Sin red).
+ */
+@Composable
+fun PlaybackErrorBanner(
+    errorTag: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalUnheardTokens.current
+    val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
+    val shape = RoundedCornerShape(
+        when (tokens.style) {
+            AppThemeStyle.EXPRESIVO -> 14.dp
+            AppThemeStyle.SIMPLE -> 10.dp
+            AppThemeStyle.BRUTALISTA -> 0.dp
+        }
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(shape)
+            .background(Color(0xFF241416), shape)
+            .border(
+                BorderStroke(if (isBrutal) 2.dp else 1.dp, Color(0xFFFF8A80)),
+                shape
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = "! Audio: $errorTag",
+            color = Color(0xFFFFB4AB),
+            fontFamily = tokens.monoFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        Spacer(Modifier.width(8.dp))
+
+        Text(
+            text = "↻",
+            color = Color.White,
+            fontFamily = tokens.monoFont,
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+            modifier = Modifier
+                .clickable(onClick = onRetry)
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+
+        Text(
+            text = "✕",
+            color = Color(0xFFFFB4AB),
+            fontFamily = tokens.monoFont,
+            fontSize = 13.sp,
+            modifier = Modifier
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
     }
 }
 
@@ -307,7 +650,7 @@ fun BrowseDetailsContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             ThemedBackButton(onClick = onBack)
             Box(
@@ -326,23 +669,23 @@ fun BrowseDetailsContent(
 
     LazyColumn(
         contentPadding = PaddingValues(
-            start = 18.dp,
-            end = 18.dp,
-            top = 14.dp,
-            bottom = bottomContentPadding + 24.dp
+            start = 16.dp,
+            end = 16.dp,
+            top = 12.dp,
+            bottom = bottomContentPadding + 16.dp
         ),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
             ThemedBackButton(onClick = onBack)
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val artShape = RoundedCornerShape(
-                    if (isBrutal) 0.dp else if (tokens.style == AppThemeStyle.EXPRESIVO) 22.dp else 14.dp
+                    if (isBrutal) 0.dp else if (tokens.style == AppThemeStyle.EXPRESIVO) 20.dp else 12.dp
                 )
                 Box(
                     modifier = Modifier
@@ -351,7 +694,7 @@ fun BrowseDetailsContent(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(116.dp)
+                            .size(108.dp)
                             .clip(artShape)
                             .background(Color(0xFF1A1A1E), artShape)
                             .border(
@@ -368,7 +711,7 @@ fun BrowseDetailsContent(
                     }
                 }
 
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(14.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -392,7 +735,7 @@ fun BrowseDetailsContent(
             }
 
             if (data.tracks.isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -410,7 +753,7 @@ fun BrowseDetailsContent(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
         }
 
         itemsIndexed(
@@ -424,32 +767,54 @@ fun BrowseDetailsContent(
                 onPlayClick = { onPlayTrack(track, data.tracks) },
                 onToggleFavorite = { onToggleFavorite(track) },
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
         }
     }
 }
 
 // ============================================================================
-// Crisp Lightweight Vector Playback Icons (0 KB external font/icon pack bloat)
+// Crisp Lightweight Vector Playback Icons with GPU Play/Pause Morph
 // ============================================================================
 
 @Composable
 fun PlayPauseGlyph(isPlaying: Boolean, color: Color, size: Dp = 20.dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        if (isPlaying) {
-            val bar = (w * 0.16f).coerceAtLeast(2.dp.toPx())
-            drawLine(color, Offset(w * 0.30f, h * 0.18f), Offset(w * 0.30f, h * 0.82f), strokeWidth = bar, cap = StrokeCap.Round)
-            drawLine(color, Offset(w * 0.70f, h * 0.18f), Offset(w * 0.70f, h * 0.82f), strokeWidth = bar, cap = StrokeCap.Round)
-        } else {
-            val p = Path().apply {
-                moveTo(w * 0.24f, h * 0.16f)
-                lineTo(w * 0.86f, h * 0.50f)
-                lineTo(w * 0.24f, h * 0.84f)
-                close()
+    val tokens = LocalUnheardTokens.current
+    val morph by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = when (tokens.style) {
+            AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium)
+            AppThemeStyle.SIMPLE -> tween(140, easing = FastOutSlowInEasing)
+            AppThemeStyle.BRUTALISTA -> tween(60)
+        },
+        label = "play_pause_morph"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .graphicsLayer {
+                val pulse = 1f - 0.14f * (morph * (1f - morph) * 4f)
+                scaleX = pulse
+                scaleY = pulse
             }
-            drawPath(p, color)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = this.size.width
+            val h = this.size.height
+            if (morph >= 0.5f) {
+                val bar = (w * 0.16f).coerceAtLeast(2.dp.toPx())
+                drawLine(color, Offset(w * 0.30f, h * 0.18f), Offset(w * 0.30f, h * 0.82f), strokeWidth = bar, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.70f, h * 0.18f), Offset(w * 0.70f, h * 0.82f), strokeWidth = bar, cap = StrokeCap.Round)
+            } else {
+                val p = Path().apply {
+                    moveTo(w * 0.24f, h * 0.16f)
+                    lineTo(w * 0.86f, h * 0.50f)
+                    lineTo(w * 0.24f, h * 0.84f)
+                    close()
+                }
+                drawPath(p, color)
+            }
         }
     }
 }
@@ -484,7 +849,19 @@ fun SkipTrackGlyph(isNext: Boolean, color: Color, size: Dp = 20.dp) {
 
 @Composable
 fun HeartGlyph(filled: Boolean, color: Color, size: Dp = 20.dp) {
-    Canvas(modifier = Modifier.size(size)) {
+    val popScale by animateFloatAsState(
+        targetValue = if (filled) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMedium),
+        label = "heart_pop"
+    )
+    Canvas(
+        modifier = Modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = popScale
+                scaleY = popScale
+            }
+    ) {
         val w = this.size.width
         val h = this.size.height
         val path = Path().apply {

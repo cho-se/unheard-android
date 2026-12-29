@@ -3,8 +3,6 @@ package com.chose.unheard.ui.screens
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -55,11 +53,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,21 +94,25 @@ private enum class FullPlayerPane {
 }
 
 /**
- * Persistent Mini-Player docked flush directly above the bottom navigation bar (zero black gap).
- * Supports both tap and upward swipe gesture to expand into the Full-Screen Player.
+ * Persistent Mini-Player docked flush directly above the bottom navigation bar.
+ * Supports BOTH tap and continuous interactive upward finger drag driving sheetProgress (0f..1f).
  */
 @Composable
 fun PersistentMiniPlayerBar(
     playbackState: PlaybackUiState,
     isFavorite: Boolean,
-    onExpand: () -> Unit,
+    onTapExpand: () -> Unit,
+    onInteractiveDragDeltaPx: (Float) -> Unit,
+    onInteractiveDragEnd: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onToggleFavorite: (Track) -> Unit,
 ) {
     val track = playbackState.currentTrack ?: return
     val tokens = LocalUnheardTokens.current
+    val haptics = LocalHapticFeedback.current
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
+    val miniInteraction = remember { MutableInteractionSource() }
 
     val barBg = when (tokens.style) {
         AppThemeStyle.EXPRESIVO -> Color(0xFF1E1E24)
@@ -128,26 +132,26 @@ fun PersistentMiniPlayerBar(
             .fillMaxWidth()
             .background(barBg)
             .pointerInput(Unit) {
-                var dragSum = 0f
                 detectVerticalDragGestures(
-                    onDragStart = { dragSum = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        dragSum += dragAmount
-                        if (dragSum < -36f) {
-                            dragSum = 0f
-                            onExpand()
-                        }
+                    onDragEnd = { onInteractiveDragEnd() },
+                    onDragCancel = { onInteractiveDragEnd() },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        onInteractiveDragDeltaPx(dragAmount)
                     }
                 )
             }
-            .clickable(onClick = onExpand)
+            .clickable(
+                interactionSource = miniInteraction,
+                indication = null,
+                onClick = onTapExpand
+            )
     ) {
         HorizontalDivider(
             thickness = if (isBrutal) 2.2.dp else 1.dp,
             color = if (isBrutal) Color.White else tokens.borderSubtle
         )
 
-        // Thin live progress hairline across top of mini-player
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -166,7 +170,7 @@ fun PersistentMiniPlayerBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 9.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
             val thumbShape = RoundedCornerShape(
                 when (tokens.style) {
@@ -219,7 +223,10 @@ fun PersistentMiniPlayerBar(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .clickable { onToggleFavorite(track) }
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFavorite(track)
+                    }
             ) {
                 HeartGlyph(
                     filled = isFavorite,
@@ -230,16 +237,24 @@ fun PersistentMiniPlayerBar(
 
             Spacer(Modifier.width(4.dp))
 
+            val playBtnInteraction = remember { MutableInteractionSource() }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(38.dp)
+                    .themedInteractivePress(tokens.style, playBtnInteraction, brutalOffset = 2.dp)
                     .clip(if (isBrutal) RoundedCornerShape(0.dp) else CircleShape)
                     .background(
                         if (tokens.style == AppThemeStyle.SIMPLE) Color.Transparent else Color.White,
                         if (isBrutal) RoundedCornerShape(0.dp) else CircleShape
                     )
-                    .clickable(onClick = onTogglePlayPause)
+                    .clickable(
+                        interactionSource = playBtnInteraction,
+                        indication = null
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlayPause()
+                    }
             ) {
                 if (playbackState.isBuffering) {
                     CircularProgressIndicator(
@@ -263,7 +278,10 @@ fun PersistentMiniPlayerBar(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onSkipNext)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipNext()
+                    }
             ) {
                 SkipTrackGlyph(isNext = true, color = Color.White, size = 18.dp)
             }
@@ -272,17 +290,19 @@ fun PersistentMiniPlayerBar(
 }
 
 /**
- * Full-Screen Player Overlay with GPU graphicsLayer expansion, album-art ambient shader,
- * draggable progress bar, 60fps word-by-word Unheard Lyrics, and Up Next queue.
+ * Interactive 60fps Full-Screen Player Overlay driven purely by sheetProgressProvider() inside graphicsLayer.
  */
 @Composable
 fun FullScreenPlayerOverlay(
-    visible: Boolean,
+    sheetProgressProvider: () -> Float,
+    isExpanded: Boolean,
     shaderEnabled: Boolean,
     playbackState: PlaybackUiState,
     lyricsState: LyricsUiState,
     favoriteIds: Set<String>,
     onCollapse: () -> Unit,
+    onInteractiveDragDeltaPx: (Float) -> Unit,
+    onInteractiveDragEnd: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekToMs: (Long) -> Unit,
     onSkipNext: () -> Unit,
@@ -293,26 +313,19 @@ fun FullScreenPlayerOverlay(
     onToggleFavorite: (Track) -> Unit,
     onToggleLyricVote: () -> Unit,
 ) {
+    val progressSnap = sheetProgressProvider()
+    if (!isExpanded && progressSnap <= 0.004f) return
+
+    val track = playbackState.currentTrack ?: return
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
 
-    BackHandler(enabled = visible, onBack = onCollapse)
+    BackHandler(enabled = isExpanded, onBack = onCollapse)
 
-    val openProgress by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = when (tokens.style) {
-            AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.80f, stiffness = 340f)
-            AppThemeStyle.SIMPLE -> tween(durationMillis = 210, easing = FastOutSlowInEasing)
-            AppThemeStyle.BRUTALISTA -> tween(durationMillis = 90, easing = LinearOutSlowInEasing)
-        },
-        label = "full_player_sheet_open"
-    )
-
-    if (!visible && openProgress <= 0.005f) return
-    val track = playbackState.currentTrack ?: return
     val isFavorite = track.videoId in favoriteIds
     val hiArtUrl = track.bestThumbnailUrl(highRes = true)
 
@@ -322,43 +335,35 @@ fun FullScreenPlayerOverlay(
     }
 
     var activePane by rememberSaveable { mutableStateOf(FullPlayerPane.COVER) }
-    var dragDownOffsetPx by remember { mutableFloatStateOf(0f) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                val closedOffset = (1f - openProgress) * screenHeightPx
-                translationY = closedOffset + dragDownOffsetPx.coerceAtLeast(0f)
-                alpha = (openProgress * 1.15f).coerceIn(0f, 1f)
+                val p = sheetProgressProvider().coerceIn(0f, 1f)
+                translationY = (1f - p) * screenHeightPx
+                alpha = (p * 1.22f).coerceIn(0f, 1f)
             }
             .background(tokens.background)
             .pointerInput(activePane) {
                 if (activePane == FullPlayerPane.COVER) {
                     detectVerticalDragGestures(
-                        onDragEnd = {
-                            if (dragDownOffsetPx > 140f) {
-                                dragDownOffsetPx = 0f
-                                onCollapse()
-                            } else {
-                                dragDownOffsetPx = 0f
-                            }
-                        },
-                        onDragCancel = { dragDownOffsetPx = 0f },
-                        onVerticalDrag = { _, delta ->
-                            if (delta > 0f || dragDownOffsetPx > 0f) {
-                                dragDownOffsetPx = (dragDownOffsetPx + delta).coerceAtLeast(0f)
+                        onDragEnd = { onInteractiveDragEnd() },
+                        onDragCancel = { onInteractiveDragEnd() },
+                        onVerticalDrag = { change, delta ->
+                            if (delta > 0f || sheetProgressProvider() < 0.999f) {
+                                change.consume()
+                                onInteractiveDragDeltaPx(delta)
                             }
                         }
                     )
                 }
             }
     ) {
-        // Dynamic album-artwork GPU ambient shader
         AnimatedVisibility(
             visible = shaderEnabled,
-            enter = fadeIn(tween(450)),
-            exit = fadeOut(tween(300)),
+            enter = fadeIn(tween(400)),
+            exit = fadeOut(tween(260)),
             modifier = Modifier.fillMaxSize()
         ) {
             AmbientShaderBackground(
@@ -374,13 +379,12 @@ fun FullScreenPlayerOverlay(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top bar: collapse chevron + Cover | Lyrics | Queue switcher
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -394,7 +398,10 @@ fun FullScreenPlayerOverlay(
 
                 PlayerPaneSegmentedBar(
                     activePane = activePane,
-                    onSelectPane = { activePane = it }
+                    onSelectPane = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        activePane = it
+                    }
                 )
 
                 Spacer(Modifier.size(42.dp))
@@ -406,13 +413,31 @@ fun FullScreenPlayerOverlay(
                     hiArtUrl = hiArtUrl,
                     playbackState = playbackState,
                     isFavorite = isFavorite,
-                    onToggleFavorite = { onToggleFavorite(track) },
+                    onToggleFavorite = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFavorite(track)
+                    },
                     onSeekToMs = onSeekToMs,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext,
-                    onToggleShuffle = onToggleShuffle,
-                    onCycleRepeat = onCycleRepeat,
+                    onTogglePlayPause = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlayPause()
+                    },
+                    onSkipPrevious = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipPrevious()
+                    },
+                    onSkipNext = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipNext()
+                    },
+                    onToggleShuffle = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleShuffle()
+                    },
+                    onCycleRepeat = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCycleRepeat()
+                    },
                     modifier = Modifier.weight(1f)
                 )
 
@@ -426,7 +451,10 @@ fun FullScreenPlayerOverlay(
                     )
                     CompactTransportFooter(
                         playbackState = playbackState,
-                        onTogglePlayPause = onTogglePlayPause,
+                        onTogglePlayPause = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTogglePlayPause()
+                        },
                         onSkipPrevious = onSkipPrevious,
                         onSkipNext = onSkipNext,
                     )
@@ -446,7 +474,7 @@ fun FullScreenPlayerOverlay(
                         }
                     } else {
                         LazyColumn(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             itemsIndexed(
@@ -460,13 +488,16 @@ fun FullScreenPlayerOverlay(
                                     onPlayClick = { onJumpToQueueIndex(index) },
                                     onToggleFavorite = { onToggleFavorite(item) }
                                 )
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(2.dp))
                             }
                         }
                     }
                     CompactTransportFooter(
                         playbackState = playbackState,
-                        onTogglePlayPause = onTogglePlayPause,
+                        onTogglePlayPause = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTogglePlayPause()
+                        },
                         onSkipPrevious = onSkipPrevious,
                         onSkipNext = onSkipNext,
                     )
@@ -582,9 +613,8 @@ private fun FullPlayerCoverPane(
         verticalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 26.dp, vertical = 14.dp)
+            .padding(horizontal = 24.dp, vertical = 12.dp)
     ) {
-        // High-res Album Cover
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -626,7 +656,6 @@ private fun FullPlayerCoverPane(
             }
         }
 
-        // Track Metadata + Favorite Heart
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -681,9 +710,8 @@ private fun FullPlayerCoverPane(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
 
-            // Draggable Seek Slider
             Slider(
                 value = effectiveFraction,
                 onValueChange = {
@@ -708,12 +736,14 @@ private fun FullPlayerCoverPane(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (playbackState.isBuffering && totalMs <= 0L) {
+                    text = if (playbackState.errorMessage != null) {
+                        "! ${playbackState.errorMessage}"
+                    } else if (playbackState.isBuffering && totalMs <= 0L) {
                         strings.playerResolvingStream
                     } else {
                         formatMillisToClock(displayedPositionMs)
                     },
-                    color = tokens.textMuted,
+                    color = if (playbackState.errorMessage != null) Color(0xFFFF8A80) else tokens.textMuted,
                     fontFamily = tokens.monoFont,
                     fontSize = 12.sp,
                 )
@@ -725,15 +755,14 @@ private fun FullPlayerCoverPane(
                 )
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // Main Transport Controls
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = 10.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -758,11 +787,10 @@ private fun FullPlayerCoverPane(
                     SkipTrackGlyph(isNext = false, color = Color.White, size = 24.dp)
                 }
 
-                // Large Play / Pause Hero Button styled per theme
                 val playInteraction = remember { MutableInteractionSource() }
                 val playShape = RoundedCornerShape(
                     when (tokens.style) {
-                        AppThemeStyle.EXPRESIVO -> 26.dp
+                        AppThemeStyle.EXPRESIVO -> if (playbackState.isPlaying) 24.dp else 36.dp
                         AppThemeStyle.SIMPLE -> 999.dp
                         AppThemeStyle.BRUTALISTA -> 0.dp
                     }

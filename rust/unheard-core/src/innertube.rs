@@ -113,15 +113,17 @@ pub enum AudioCodec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct StreamInfo {
     pub video_id: String,
-    pub stream_url: String,
+    pub url: String,
+    pub user_agent: String,
     pub mime_type: String,
     pub codec: AudioCodec,
-    pub bitrate_kbps: u32,
+    pub bitrate: u32,
     pub sample_rate_hz: u32,
     pub content_length: Option<u64>,
     pub expires_at_unix: u64,
     pub loudness_db: Option<f32>,
-    pub user_agent: String,
+    pub client_used: String,
+    pub playability_status: String,
 }
 
 fn unix_now() -> u64 {
@@ -1209,22 +1211,26 @@ pub fn get_up_next(video_id: String, cookie: Option<String>) -> Result<Vec<Track
 // ============================================================================
 
 struct PlayerClientProfile {
+    name: &'static str,
     endpoint_base: &'static str,
     client_id_header: &'static str,
     client_version: &'static str,
     user_agent: &'static str,
     send_cookie: bool,
+    origin_header: Option<&'static str>,
     context_json: Value,
 }
 
 fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
     vec![
         PlayerClientProfile {
+            name: "ANDROID_VR",
             endpoint_base: YT_BASE,
             client_id_header: "28",
             client_version: "1.60.19",
             user_agent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             send_cookie: false,
+            origin_header: None,
             context_json: json!({
                 "client": {
                     "clientName": "ANDROID_VR",
@@ -1240,11 +1246,13 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             }),
         },
         PlayerClientProfile {
+            name: "IOS",
             endpoint_base: YT_BASE,
             client_id_header: "5",
             client_version: "20.03.02",
             user_agent: "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)",
             send_cookie: false,
+            origin_header: None,
             context_json: json!({
                 "client": {
                     "clientName": "IOS",
@@ -1259,11 +1267,13 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             }),
         },
         PlayerClientProfile {
+            name: "ANDROID_MUSIC",
             endpoint_base: YTM_BASE,
             client_id_header: "21",
             client_version: "7.27.52",
             user_agent: "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14; en_US; Pixel 8 Build/UQ1A.240205.004) gzip",
             send_cookie: true,
+            origin_header: Some(YTM_ORIGIN),
             context_json: json!({
                 "client": {
                     "clientName": "ANDROID_MUSIC",
@@ -1277,20 +1287,22 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             }),
         },
         PlayerClientProfile {
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
             endpoint_base: YT_BASE,
-            client_id_header: "3",
-            client_version: "19.44.38",
-            user_agent: "com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US) gzip",
-            send_cookie: false,
+            client_id_header: "85",
+            client_version: "2.0",
+            user_agent: "Mozilla/5.0 (PlayStation; PlayStation 5/6.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+            send_cookie: true,
+            origin_header: Some("https://www.youtube.com"),
             context_json: json!({
                 "client": {
-                    "clientName": "ANDROID",
-                    "clientVersion": "19.44.38",
-                    "androidSdkVersion": 34,
-                    "osName": "Android",
-                    "osVersion": "14",
+                    "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "clientVersion": "2.0",
                     "hl": "en",
                     "gl": "US"
+                },
+                "thirdParty": {
+                    "embedUrl": "https://www.youtube.com"
                 }
             }),
         },
@@ -1305,17 +1317,35 @@ fn extract_expire_unix(url: &str) -> u64 {
         .unwrap_or_else(|| unix_now() + 18_000)
 }
 
+fn extract_playability_summary(player_json: &Value) -> String {
+    let status = player_json
+        .pointer("/playabilityStatus/status")
+        .and_then(Value::as_str)
+        .unwrap_or("UNKNOWN");
+    let reason = player_json
+        .pointer("/playabilityStatus/reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if reason.is_empty() {
+        status.to_string()
+    } else {
+        format!("{}: {}", status, reason)
+    }
+}
+
 pub fn select_best_audio_stream_from_player_json(
     video_id: &str,
     player_json: &Value,
     user_agent: &str,
-) -> Option<StreamInfo> {
+    client_name: &str,
+) -> Result<StreamInfo, String> {
     let status = player_json
         .pointer("/playabilityStatus/status")
         .and_then(Value::as_str)
-        .unwrap_or("");
+        .unwrap_or("UNKNOWN");
     if status != "OK" {
-        return None;
+        return Err(extract_playability_summary(player_json));
     }
 
     let loudness_db = player_json
@@ -1325,23 +1355,26 @@ pub fn select_best_audio_stream_from_player_json(
 
     let adaptive = player_json
         .pointer("/streamingData/adaptiveFormats")
-        .and_then(Value::as_array)?;
+        .and_then(Value::as_array)
+        .ok_or_else(|| "NO_ADAPTIVE_FORMATS".to_string())?;
 
     let mut best_score: i64 = -1;
     let mut best_stream: Option<StreamInfo> = None;
 
     for fmt in adaptive {
-        let mime_type = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
-        if !mime_type.starts_with("audio/") {
+        let raw_mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        let clean_mime = raw_mime.split(';').next().unwrap_or(raw_mime).trim();
+        // Explicitly filter to direct playable audio/mp4 (m4a) or audio/webm (opus)
+        if clean_mime != "audio/mp4" && clean_mime != "audio/webm" {
             continue;
         }
+        // Only direct URLs (skip ciphered signatureCipher formats)
         let stream_url = match fmt.get("url").and_then(Value::as_str) {
-            Some(u) if !u.is_empty() => u.to_string(),
+            Some(u) if !u.trim().is_empty() => u.trim().to_string(),
             _ => continue,
         };
 
-        let bitrate = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(128_000);
-        let bitrate_kbps = (bitrate / 1000).max(32) as u32;
+        let bitrate_bps = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(128_000);
         let sample_rate_hz = fmt
             .get("audioSampleRate")
             .and_then(Value::as_str)
@@ -1352,15 +1385,14 @@ pub fn select_best_audio_stream_from_player_json(
             .and_then(Value::as_str)
             .and_then(|s| s.parse::<u64>().ok());
 
-        let codec = if mime_type.contains("opus") || mime_type.contains("webm") {
+        let codec = if raw_mime.contains("opus") || clean_mime == "audio/webm" {
             AudioCodec::Opus
-        } else if mime_type.contains("mp4a") || mime_type.contains("mp4") {
+        } else if raw_mime.contains("mp4a") || clean_mime == "audio/mp4" {
             AudioCodec::Aac
         } else {
             AudioCodec::Unknown
         };
 
-        // Prefer Opus (~160kbps) and high-bitrate AAC, avoiding DRC/dubbed secondary tracks when default exists
         let is_drc = fmt
             .pointer("/audioTrack/audioIsDefault")
             .and_then(Value::as_bool)
@@ -1368,30 +1400,32 @@ pub fn select_best_audio_stream_from_player_json(
             .unwrap_or(false);
         let codec_bonus: i64 = match codec {
             AudioCodec::Opus => 25_000,
-            AudioCodec::Aac => 15_000,
+            AudioCodec::Aac => 18_000,
             AudioCodec::Unknown => 0,
         };
         let drc_penalty: i64 = if is_drc { -40_000 } else { 0 };
-        let score = (bitrate as i64) + codec_bonus + drc_penalty;
+        let score = (bitrate_bps as i64) + codec_bonus + drc_penalty;
 
         if score > best_score {
             best_score = score;
             best_stream = Some(StreamInfo {
                 video_id: video_id.to_string(),
-                stream_url: stream_url.clone(),
-                mime_type: mime_type.split(';').next().unwrap_or(mime_type).to_string(),
+                expires_at_unix: extract_expire_unix(&stream_url),
+                url: stream_url,
+                user_agent: user_agent.to_string(),
+                mime_type: clean_mime.to_string(),
                 codec,
-                bitrate_kbps,
+                bitrate: bitrate_bps as u32,
                 sample_rate_hz,
                 content_length,
-                expires_at_unix: extract_expire_unix(&stream_url),
                 loudness_db,
-                user_agent: user_agent.to_string(),
+                client_used: client_name.to_string(),
+                playability_status: "OK".to_string(),
             });
         }
     }
 
-    best_stream
+    best_stream.ok_or_else(|| "CIPHERED_OR_EMPTY_AUDIO_FORMATS".to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1411,13 +1445,14 @@ fn resolve_via_unheard_worker(
         return None;
     }
     let parsed: WorkerAudioFallback = resp.json().ok()?;
-    let stream_url = parsed.url.filter(|u| !u.is_empty())?;
-    let mime = parsed
+    let stream_url = parsed.url.filter(|u| !u.trim().is_empty())?;
+    let raw_mime = parsed
         .mime_type
         .unwrap_or_else(|| "audio/webm".to_string());
-    let codec = if mime.contains("webm") || mime.contains("opus") {
+    let clean_mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim().to_string();
+    let codec = if clean_mime.contains("webm") || raw_mime.contains("opus") {
         AudioCodec::Opus
-    } else if mime.contains("mp4") {
+    } else if clean_mime.contains("mp4") {
         AudioCodec::Aac
     } else {
         AudioCodec::Unknown
@@ -1425,21 +1460,24 @@ fn resolve_via_unheard_worker(
     Some(StreamInfo {
         video_id: video_id.to_string(),
         expires_at_unix: extract_expire_unix(&stream_url),
-        stream_url,
-        mime_type: mime.split(';').next().unwrap_or("audio/webm").to_string(),
+        url: stream_url,
+        user_agent: WEB_REMIX_UA.to_string(),
+        mime_type: clean_mime,
         codec,
-        bitrate_kbps: 128,
+        bitrate: 128_000,
         sample_rate_hz: 48_000,
         content_length: None,
         loudness_db: None,
-        user_agent: WEB_REMIX_UA.to_string(),
+        client_used: "UNHEARD_EDGE".to_string(),
+        playability_status: "OK".to_string(),
     })
 }
 
 #[uniffi::export]
-pub fn resolve_audio_stream(
+pub fn resolve_audio_stream_excluding(
     video_id: String,
     cookie: Option<String>,
+    excluded_clients: Vec<String>,
 ) -> Result<StreamInfo, CoreError> {
     let vid = video_id.trim();
     if vid.len() != 11 {
@@ -1449,8 +1487,22 @@ pub fn resolve_audio_stream(
     }
 
     let client = build_http_client(14)?;
+    let mut last_playability = String::from("UNPLAYABLE");
 
     for profile in mobile_player_profiles() {
+        if excluded_clients
+            .iter()
+            .any(|ex| ex.eq_ignore_ascii_case(profile.name))
+        {
+            continue;
+        }
+
+        // Skip ANDROID_MUSIC when user has no cookie (saves a guaranteed LOGIN_REQUIRED roundtrip)
+        let clean_cookie = cookie.as_deref().map(str::trim).filter(|c| !c.is_empty());
+        if profile.name == "ANDROID_MUSIC" && clean_cookie.is_none() {
+            continue;
+        }
+
         let url = format!("{}/player?prettyPrint=false", profile.endpoint_base);
         let body = json!({
             "context": profile.context_json,
@@ -1466,42 +1518,71 @@ pub fn resolve_audio_stream(
             .header("X-Youtube-Client-Version", profile.client_version)
             .header("Content-Type", "application/json");
 
-        if profile.send_cookie {
-            if let Some(raw_cookie) = cookie.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-                req = req
-                    .header("Cookie", raw_cookie)
-                    .header("Origin", YTM_ORIGIN)
-                    .header("X-Origin", YTM_ORIGIN)
-                    .header("X-Goog-AuthUser", "0");
-                if let Some(auth) = compute_sapisidhash_header(raw_cookie, unix_now()) {
-                    req = req.header("Authorization", auth);
-                }
-            }
+        if let Some(orig) = profile.origin_header {
+            req = req
+                .header("Origin", orig)
+                .header("Referer", format!("{}/", orig));
         }
 
-        if let Ok(resp) = req.json(&body).send() {
-            if resp.status().is_success() {
-                if let Ok(player_json) = resp.json::<Value>() {
-                    if let Some(stream) = select_best_audio_stream_from_player_json(
-                        vid,
-                        &player_json,
-                        profile.user_agent,
-                    ) {
-                        return Ok(stream);
+        if profile.send_cookie {
+            if let Some(raw_cookie) = clean_cookie {
+                req = req
+                    .header("Cookie", raw_cookie)
+                    .header("X-Goog-AuthUser", "0");
+                if profile.origin_header == Some(YTM_ORIGIN) {
+                    req = req.header("X-Origin", YTM_ORIGIN);
+                    if let Some(auth) = compute_sapisidhash_header(raw_cookie, unix_now()) {
+                        req = req.header("Authorization", auth);
                     }
                 }
             }
         }
+
+        match req.json(&body).send() {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(player_json) = resp.json::<Value>() {
+                    match select_best_audio_stream_from_player_json(
+                        vid,
+                        &player_json,
+                        profile.user_agent,
+                        profile.name,
+                    ) {
+                        Ok(stream) => return Ok(stream),
+                        Err(playability) => {
+                            last_playability = format!("[{}] {}", profile.name, playability);
+                        }
+                    }
+                }
+            }
+            Ok(resp) => {
+                last_playability = format!("[{}] HTTP {}", profile.name, resp.status().as_u16());
+            }
+            Err(e) => {
+                last_playability = format!("NETWORK: {}", e);
+            }
+        }
     }
 
-    // Final safety fallback via unheard-api edge audio resolver
-    if let Some(fallback_stream) = resolve_via_unheard_worker(&client, vid) {
-        return Ok(fallback_stream);
+    if !excluded_clients
+        .iter()
+        .any(|ex| ex.eq_ignore_ascii_case("UNHEARD_EDGE"))
+    {
+        if let Some(fallback_stream) = resolve_via_unheard_worker(&client, vid) {
+            return Ok(fallback_stream);
+        }
     }
 
     Err(CoreError::NotFound {
-        reason: format!("Could not resolve playable audio stream for {}", vid),
+        reason: last_playability,
     })
+}
+
+#[uniffi::export]
+pub fn resolve_audio_stream(
+    video_id: String,
+    cookie: Option<String>,
+) -> Result<StreamInfo, CoreError> {
+    resolve_audio_stream_excluding(video_id, cookie, Vec::new())
 }
 
 #[cfg(test)]
@@ -1555,15 +1636,53 @@ mod tests {
             "dQw4w9WgXcQ",
             &player_payload,
             "TestAgent/1.0",
+            "ANDROID_VR",
         )
         .expect("should pick opus stream");
 
         assert_eq!(stream.codec, AudioCodec::Opus);
         assert_eq!(stream.mime_type, "audio/webm");
-        assert_eq!(stream.bitrate_kbps, 162);
+        assert_eq!(stream.bitrate, 162_000);
         assert_eq!(stream.expires_at_unix, 1_899_999_999);
         assert_eq!(stream.content_length, Some(4_120_000));
         assert_eq!(stream.user_agent, "TestAgent/1.0");
+        assert_eq!(stream.client_used, "ANDROID_VR");
+        assert_eq!(stream.playability_status, "OK");
+    }
+
+    #[test]
+    fn live_resolves_public_video_and_verifies_http_206_audio_bytes() {
+        // Integration diagnostic against a real public YouTube Music track ("7wtfhZwyrcc")
+        let resolved = match resolve_audio_stream("7wtfhZwyrcc".to_string(), None) {
+            Ok(s) => s,
+            Err(CoreError::Network { .. }) => return, // allow offline sandboxed test runs
+            Err(other) => panic!("Live resolve_audio_stream failed: {:?}", other),
+        };
+
+        assert!(!resolved.url.is_empty());
+        assert!(resolved.mime_type == "audio/webm" || resolved.mime_type == "audio/mp4");
+        assert!(resolved.bitrate > 0);
+        assert!(!resolved.client_used.is_empty());
+        assert_eq!(resolved.playability_status, "OK");
+
+        // Probe the exact googlevideo URL with Range + exact matching User-Agent
+        let http = build_http_client(12).unwrap();
+        let probe = http
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent)
+            .header("Range", "bytes=0-2047")
+            .send()
+            .expect("stream byte-range probe should succeed");
+
+        let code = probe.status().as_u16();
+        assert!(
+            code == 200 || code == 206,
+            "Expected HTTP 200/206 from googlevideo using client {}, got HTTP {}",
+            resolved.client_used,
+            code
+        );
+        let bytes = probe.bytes().expect("read audio probe bytes");
+        assert!(bytes.len() >= 1024, "Expected >=1024 audio bytes, got {}", bytes.len());
     }
 
     #[test]
