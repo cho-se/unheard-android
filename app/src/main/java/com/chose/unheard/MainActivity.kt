@@ -1,16 +1,13 @@
 package com.chose.unheard
 
-import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,14 +19,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.chose.unheard.data.PkceHelper
 import com.chose.unheard.ui.UnheardViewModel
-import com.chose.unheard.ui.screens.AiSetupScreen
 import com.chose.unheard.ui.screens.LoginScreen
 import com.chose.unheard.ui.screens.MainShellScreen
 import com.chose.unheard.ui.screens.PermissionsScreen
 import com.chose.unheard.ui.screens.ThemeSelectionScreen
 import com.chose.unheard.ui.screens.WelcomeScreen
+import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.UnheardTheme
 
 private object Routes {
@@ -37,7 +33,6 @@ private object Routes {
     const val THEME = "theme"
     const val PERMISSIONS = "permissions"
     const val LOGIN = "login"
-    const val AI = "ai"
     const val SHELL = "shell"
 }
 
@@ -48,28 +43,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK)
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         super.onCreate(savedInstanceState)
-        inspectDeepLink(intent)
 
         setContent {
             UnheardAppRoot(viewModel = viewModel)
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        inspectDeepLink(intent)
-    }
-
-    private fun inspectDeepLink(intent: Intent?) {
-        val uri = intent?.data ?: return
-        if (uri.toString().startsWith(PkceHelper.CALLBACK_URI)) {
-            val code = uri.getQueryParameter("code").orEmpty()
-            if (code.isNotBlank()) {
-                viewModel.handleOpenRouterPkceCode(code)
-            }
         }
     }
 }
@@ -97,11 +79,12 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
         NavHost(
             navController = navController,
             startDestination = startRoute,
-            enterTransition = { fadeIn(tween(240)) },
-            exitTransition = { fadeOut(tween(180)) },
-            popEnterTransition = { fadeIn(tween(220)) },
-            popExitTransition = { fadeOut(tween(180)) },
+            enterTransition = { UnheardMotion.navEnter(prefs.themeStyle) },
+            exitTransition = { UnheardMotion.navExit(prefs.themeStyle) },
+            popEnterTransition = { UnheardMotion.navPopEnter(prefs.themeStyle) },
+            popExitTransition = { UnheardMotion.navPopExit(prefs.themeStyle) },
         ) {
+            // 1. Inicio
             composable(Routes.WELCOME) {
                 WelcomeScreen(
                     activeLanguage = prefs.language,
@@ -117,6 +100,7 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
                 )
             }
 
+            // 2. Tema
             composable(Routes.THEME) {
                 ThemeSelectionScreen(
                     selectedStyle = prefs.themeStyle,
@@ -128,6 +112,7 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
                 )
             }
 
+            // 3. Permisos
             composable(Routes.PERMISSIONS) {
                 PermissionsScreen(
                     onBack = { navController.popBackStack() },
@@ -135,23 +120,14 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
                 )
             }
 
+            // 4. Iniciar sesión -> Completes 4-screen onboarding directly into Main App
             composable(Routes.LOGIN) {
                 LoginScreen(
                     viewModel = viewModel,
                     unheardUsername = prefs.unheardUsername,
                     ytmConnected = prefs.ytmConnected,
                     onBack = { navController.popBackStack() },
-                    onContinue = { navController.navigate(Routes.AI) }
-                )
-            }
-
-            composable(Routes.AI) {
-                AiSetupScreen(
-                    viewModel = viewModel,
-                    geminiConfigured = prefs.geminiConfigured,
-                    openRouterConfigured = prefs.openRouterConfigured,
-                    onBack = { navController.popBackStack() },
-                    onFinish = {
+                    onContinue = {
                         viewModel.completeOnboarding {
                             navController.navigate(Routes.SHELL) {
                                 popUpTo(0) { inclusive = true }
@@ -161,6 +137,7 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
                 )
             }
 
+            // Main Streaming Player Shell
             composable(Routes.SHELL) {
                 MainShellScreen(
                     viewModel = viewModel,

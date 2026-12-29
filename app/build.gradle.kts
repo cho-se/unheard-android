@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+fun propOrEnv(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.chose.unheard"
     compileSdk = 35
@@ -12,8 +16,8 @@ android {
         applicationId = "com.chose.unheard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        versionCode = 2
+        versionName = "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -26,12 +30,24 @@ android {
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            val ksPath = propOrEnv("ANDROID_KEYSTORE_PATH") ?: propOrEnv("KEYSTORE_PATH")
+            val ksPass = propOrEnv("ANDROID_KEYSTORE_PASSWORD")
+            val aliasName = propOrEnv("ANDROID_KEY_ALIAS")
+            val aliasPass = propOrEnv("ANDROID_KEY_PASSWORD")
+
+            if (!ksPath.isNullOrBlank() &&
+                file(ksPath).exists() &&
+                !ksPass.isNullOrBlank() &&
+                !aliasName.isNullOrBlank() &&
+                !aliasPass.isNullOrBlank()
+            ) {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "unheardandroid"
-                keyAlias = System.getenv("KEY_ALIAS") ?: "unheard"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: "unheardandroid"
+                storePassword = ksPass
+                keyAlias = aliasName
+                keyPassword = aliasPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -39,7 +55,6 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ""
         }
         release {
             isMinifyEnabled = true
@@ -89,12 +104,20 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
-    implementation("androidx.browser:browser:1.8.0")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+
+    // Native background streaming engine (Media3 ExoPlayer + MediaSessionService)
+    val media3Version = "1.5.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-datasource:$media3Version")
+
+    // Lightweight image loading with bounded memory/disk cache for low-RAM phones
+    implementation("io.coil-kt:coil-compose:2.7.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

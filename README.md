@@ -15,7 +15,7 @@
     &nbsp;·&nbsp;
     <a href="https://github.com/cho-se/unheard-android/actions/workflows/build-apk.yml">Builds (GitHub Actions)</a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/cho-se/unheard-android/releases">Releases APK</a>
+    <a href="https://github.com/cho-se/unheard/releases/latest">Descargar APK</a>
     &nbsp;·&nbsp;
     <a href="https://cho-se.github.io/unheard-lyrics/">Unheard Lyrics</a>
   </p>
@@ -23,35 +23,27 @@
 
 ---
 
-## Arquitectura (Fase 1)
+## Arquitectura
 
-Aplicación nativa ultraligera para Android (`com.chose.unheard`, **Android 8.0+ / API 26–35**) diseñada para funcionar con fluidez incluso en teléfonos modestos, combinando un núcleo compilado en **Rust** con una interfaz reactiva en **Kotlin / Jetpack Compose**.
+Cliente nativo ultraligero de YouTube Music sin anuncios para Android (`com.chose.unheard`, **Android 8.0+ / API 26–35**), diseñado para correr a **60fps reales incluso en teléfonos de entrada** (como Unisoc T606 / Moto G04s) combinando un núcleo en **Rust** con **Jetpack Compose** y **Media3**.
 
 ### 1. Núcleo en Rust (`rust/unheard-core` + UniFFI)
-- **`auth.rs`** — Cliente HTTP (`reqwest` + `rustls-tls`, cero OpenSSL) conectado a `unheard-api` para verificar llaves `UNH-XXXX-XXXX` y crear cuentas rápidas sin correo ni contraseña.
-- **`ai.rs`** — Validación de llaves de **Google Gemini** y **OpenRouter** (incluyendo intercambio OAuth PKCE `S256`) y motor de traducción de letras al vuelo preservando marcas de tiempo LRC.
-- **`lrc.rs`** — Parser de alto rendimiento para letras estándar `[mm:ss.xx]` y **Enhanced LRC word-by-word** (`<mm:ss.xx>` y etiquetas inline), con soporte completo UTF-8 / cirílico.
-- **`innertube.rs`** — Modelos tipados (`Track`, `SearchResult`, `StreamInfo`) preparados para el streaming de YouTube Music en la Fase 2.
+- **`innertube.rs`** — Cliente completo de YouTube Music (`FEmusic_home`, búsqueda con filtros y sugerencias en vivo, detalle de álbumes/artistas/playlists, cola *Up Next*, biblioteca personal autenticada localmente con `SAPISIDHASH` y resolución directa de audio `Opus`/`AAC` sin anuncios).
+- **`lyrics.rs` + `lrc.rs`** — Integración con **Unheard Lyrics** (`GET /api/lyrics/{track_id}`, búsqueda de respaldo y votos `▲`), parseando en Rust tanto LRC estándar `[mm:ss.xx]` como **Enhanced LRC word-by-word** (`<mm:ss.xx>` y etiquetas inline).
+- **`auth.rs`** — Cliente HTTP (`reqwest` + `rustls-tls`, cero OpenSSL) para cuentas `UNH-XXXX-XXXX` sin correo ni contraseña.
 
-### 2. Interfaz Nativa (`app/` — Jetpack Compose)
-- **3 temas visuales en tiempo real:**
-  - **Expresivo** — Material 3 Expressive monocromático oscuro, esquinas suaves, píldoras y físicas de resorte.
-  - **Simple** — Minimalista negro puro `#000000` y blanco `#FFFFFF` pensado para pantallas OLED y máximo ahorro.
-  - **Brutalista** — Neo-brutalista monocromático con bordes rectos marcados, sombras duras desplazadas y tipografía industrial + monoespaciada.
-- **5 idiomas instantáneos sin reiniciar:** Español (`ES`), English (`EN`), Português (`PT`), Bahasa Indonesia (`ID`) y Русский (`RU`) con tipografías empaquetadas (`Albert Sans`, `Noto Sans`, `Oswald`, `JetBrains Mono`) y cobertura completa latina + cirílica.
-- **Shader ambiental acelerado por GPU:** AGSL `RuntimeShader` nativo en Android 13+ (API 33+) y fallback ligero en `Canvas` para Android 8.0–12L (API 26–32).
-- **Bóveda local cifrada:** Tokens `UNH-XXXX-XXXX`, cookies de sesión de YouTube Music y API keys de IA cifradas localmente mediante `AndroidKeyStore` (`AES-256-GCM`). Nunca abandonan el teléfono.
+### 2. Motor Multimedia e Interfaz Nativa (`app/` — Compose + Media3)
+- **`UnheardPlaybackService`** — Reproducción en segundo plano con `MediaSessionService` + `ExoPlayer`, resolución *just-in-time* y renovación automática de enlaces caducados, controles en pantalla de bloqueo / notificación / Bluetooth, Audio Focus y buffers moderados para bajo consumo de RAM.
+- **3 temas visuales a 60fps (`graphicsLayer`):**
+  - **Expresivo** — Material 3 Expressive monocromático oscuro con físicas de resorte reales.
+  - **Simple** — Negro puro `#000000` y blanco `#FFFFFF` con transiciones editoriales rápidas.
+  - **Brutalista** — Neo-brutalista con bordes rectos, colapso mecánico de sombras duras y tipografía `Oswald` + `JetBrains Mono`.
+- **Reproductor completo + Letras word-by-word:** Shader ambiental GPU (AGSL en Android 13+ / Canvas en API 26–32) alimentado con los colores dominantes de la portada (con pausa automática en segundo plano) y barrido de letras palabra por palabra a 60fps.
+- **5 idiomas en vivo (`ES`, `EN`, `PT`, `ID`, `RU`)** y bóveda local cifrada con `AndroidKeyStore` (`AES-256-GCM`).
 
 ---
 
 ## Compilación Local
-
-### Requisitos
-- **JDK 17** + **Android SDK 35** + **Android NDK 27**
-- **Rust** (`stable`) con targets `aarch64-linux-android` y `armv7-linux-androideabi`
-- [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)
-
-### Pasos
 
 ```bash
 # 1. Ejecutar pruebas unitarias del núcleo en Rust
@@ -74,17 +66,7 @@ cargo run --bin uniffi-bindgen -- generate \
   --language kotlin \
   --out-dir ../../app/src/main/java
 
-# 4. Compilar APK Debug y Release
+# 4. Compilar APK Release (R8 + shrinkResources)
 cd ../..
-./gradlew assembleDebug assembleRelease
+./gradlew assembleRelease
 ```
-
----
-
-## Compilación en la Nube y Dual-Release
-
-Cada `push` a `main` ejecuta [`.github/workflows/build-apk.yml`](./.github/workflows/build-apk.yml), corre `cargo test`, compila las librerías `.so` con NDK, genera los bindings UniFFI y publica `Unheard-release.apk` y `Unheard-debug.apk` como artefactos descargables.
-
-Al publicar un tag `v*` (por ejemplo `v0.1.0`):
-1. Crea automáticamente el **GitHub Release** con el APK en `cho-se/unheard-android`.
-2. Si está configurado el secret `UNHEARD_RELEASE_TOKEN` (PAT con permiso `Contents: Read and write` sobre `cho-se/unheard`), replica el Release y el APK en [`cho-se/unheard`](https://github.com/cho-se/unheard/releases/latest) para mantener siempre actualizado el botón de descarga de [cho-se.github.io/unheard](https://cho-se.github.io/unheard/).

@@ -1,9 +1,9 @@
 [package]
 name = "unheard_core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Lightweight Rust core for Unheard Android (Auth, AI lyrics translation, Enhanced LRC parser, InnerTube models)"
+description = "Lightweight Rust core for Unheard Android (Auth, InnerTube streaming, Unheard Lyrics, Enhanced LRC parser)"
 
 [lib]
 name = "unheard_core"
@@ -19,9 +19,11 @@ thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # CRITICAL for Android cross-compilation: pure-Rust rustls-tls only, NEVER OpenSSL
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "gzip"] }
 regex = "1.11"
 once_cell = "1.20"
+sha1 = "0.10"
+urlencoding = "2.1"
 
 [profile.release]
 opt-level = "z"

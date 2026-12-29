@@ -1,9 +1,6 @@
 package com.chose.unheard.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -25,15 +22,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,24 +54,33 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.R
+import com.chose.unheard.core.MediaCollectionItem
+import com.chose.unheard.core.SearchFilter
+import com.chose.unheard.core.Track
 import com.chose.unheard.data.AppLanguage
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.UserPreferencesState
 import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.ui.HomeUiState
+import com.chose.unheard.ui.LibraryUiState
+import com.chose.unheard.ui.SearchUiState
 import com.chose.unheard.ui.UnheardViewModel
-import com.chose.unheard.ui.components.AmbientShaderBackground
+import com.chose.unheard.ui.components.BrowseDetailsContent
+import com.chose.unheard.ui.components.CollectionCardItem
 import com.chose.unheard.ui.components.ThemedActionPillButton
 import com.chose.unheard.ui.components.ThemedCard
 import com.chose.unheard.ui.components.ThemedSecondaryButton
 import com.chose.unheard.ui.components.ThemedSectionBadge
 import com.chose.unheard.ui.components.ThemedTextField
+import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.YtmLoginWebViewDialog
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import kotlinx.coroutines.launch
@@ -84,159 +99,724 @@ fun MainShellScreen(
     onRestartOnboarding: () -> Unit,
 ) {
     val tokens = LocalUnheardTokens.current
-    val strings = LocalStrings.current
+
+    val playbackState by viewModel.playbackState.collectAsState()
+    val homeState by viewModel.homeState.collectAsState()
+    val searchState by viewModel.searchState.collectAsState()
+    val libraryState by viewModel.libraryState.collectAsState()
+    val browseState by viewModel.browseState.collectAsState()
+    val lyricsState by viewModel.lyricsState.collectAsState()
+    val recentTracks by viewModel.recentTracks.collectAsState()
+    val favoriteTracks by viewModel.favoriteTracks.collectAsState()
+
+    val favoriteIds = remember(favoriteTracks) {
+        favoriteTracks.mapTo(HashSet()) { it.videoId }
+    }
+
     var activeTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    var isFullPlayerOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.loadHomeFeed(force = false)
+    }
+
+    LaunchedEffect(activeTab, prefs.ytmConnected) {
+        if (activeTab == MainTab.LIBRARY && prefs.ytmConnected) {
+            viewModel.loadYoutubeLibrary(force = false)
+        }
+    }
+
+    val showingBrowseOverlay = browseState.isLoading || browseState.details != null
+    BackHandler(enabled = showingBrowseOverlay && !isFullPlayerOpen) {
+        viewModel.closeBrowseCollection()
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(tokens.background)
     ) {
-        // Post-onboarding shell respects the user's shader preference on Home
-        AnimatedVisibility(
-            visible = prefs.shaderEnabled && activeTab == MainTab.HOME,
-            enter = fadeIn(tween(450)),
-            exit = fadeOut(tween(320)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            AmbientShaderBackground(
-                style = prefs.themeStyle,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Content area (uses statusBarsPadding at top, NO bottom inset padding so bottom bar owns physical edge)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .statusBarsPadding()
             ) {
-                when (activeTab) {
-                    MainTab.HOME -> HomeReadyTab(
-                        prefs = prefs,
-                        coreVersion = viewModel.coreVersion
+                if (showingBrowseOverlay) {
+                    BrowseDetailsContent(
+                        isLoading = browseState.isLoading,
+                        details = browseState.details,
+                        activeTrackId = playbackState.currentTrack?.videoId,
+                        favoriteIds = favoriteIds,
+                        onBack = { viewModel.closeBrowseCollection() },
+                        onPlayAll = { list, shuffle -> viewModel.playCollectionTracks(list, shuffle) },
+                        onPlayTrack = { track, list -> viewModel.playSingleTrackWithRadio(track, list) },
+                        onToggleFavorite = { viewModel.toggleFavorite(it) },
+                        bottomContentPadding = 16.dp
                     )
-                    MainTab.SEARCH -> PlaceholderShellTab(
-                        title = strings.shellSearchPlaceholderTitle,
-                        subtitle = strings.shellSearchPlaceholderDesc,
-                    )
-                    MainTab.LIBRARY -> PlaceholderShellTab(
-                        title = strings.shellLibraryPlaceholderTitle,
-                        subtitle = strings.shellLibraryPlaceholderDesc,
-                    )
-                    MainTab.SETTINGS -> SettingsTab(
-                        viewModel = viewModel,
-                        prefs = prefs,
-                        onRestartOnboarding = onRestartOnboarding
-                    )
+                } else {
+                    when (activeTab) {
+                        MainTab.HOME -> HomeTabContent(
+                            homeState = homeState,
+                            recentTracks = recentTracks,
+                            activeTrackId = playbackState.currentTrack?.videoId,
+                            favoriteIds = favoriteIds,
+                            onRefresh = { viewModel.loadHomeFeed(force = true) },
+                            onPlayTrack = { track, ctx -> viewModel.playSingleTrackWithRadio(track, ctx) },
+                            onOpenCollection = { viewModel.openBrowseCollection(it) },
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                        )
+
+                        MainTab.SEARCH -> SearchTabContent(
+                            searchState = searchState,
+                            activeTrackId = playbackState.currentTrack?.videoId,
+                            favoriteIds = favoriteIds,
+                            onQueryChange = { viewModel.onSearchQueryChange(it) },
+                            onSubmitSearch = { q, f -> viewModel.submitSearch(q, f) },
+                            onPlayTrack = { track -> viewModel.playSingleTrackWithRadio(track) },
+                            onOpenCollection = { viewModel.openBrowseCollection(it) },
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                        )
+
+                        MainTab.LIBRARY -> LibraryTabContent(
+                            viewModel = viewModel,
+                            prefs = prefs,
+                            libraryState = libraryState,
+                            favoriteTracks = favoriteTracks,
+                            favoriteIds = favoriteIds,
+                            activeTrackId = playbackState.currentTrack?.videoId,
+                            onPlayAllFavorites = { shuffle ->
+                                viewModel.playCollectionTracks(favoriteTracks, shuffle)
+                            },
+                            onPlayTrack = { track, list ->
+                                viewModel.playSingleTrackWithRadio(track, list)
+                            },
+                            onOpenCollection = { viewModel.openBrowseCollection(it) },
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                        )
+
+                        MainTab.SETTINGS -> SettingsTabContent(
+                            viewModel = viewModel,
+                            prefs = prefs,
+                            onRestartOnboarding = onRestartOnboarding
+                        )
+                    }
                 }
+            }
+
+            // Docked bottom stack: Persistent Mini-Player flush right above Edge-to-Edge Nav Bar
+            val currentTrack = playbackState.currentTrack
+            if (currentTrack != null) {
+                PersistentMiniPlayerBar(
+                    playbackState = playbackState,
+                    isFavorite = currentTrack.videoId in favoriteIds,
+                    onExpand = { isFullPlayerOpen = true },
+                    onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+                    onSkipNext = { viewModel.playerController.skipNext() },
+                    onToggleFavorite = { viewModel.toggleFavorite(it) }
+                )
             }
 
             ThemedBottomNavBar(
                 activeTab = activeTab,
-                onSelectTab = { activeTab = it }
+                onSelectTab = { tab ->
+                    if (showingBrowseOverlay) viewModel.closeBrowseCollection()
+                    activeTab = tab
+                }
             )
         }
+
+        // Full-Screen Player Overlay (expands seamlessly over shell)
+        FullScreenPlayerOverlay(
+            visible = isFullPlayerOpen && playbackState.currentTrack != null,
+            shaderEnabled = prefs.shaderEnabled,
+            playbackState = playbackState,
+            lyricsState = lyricsState,
+            favoriteIds = favoriteIds,
+            onCollapse = { isFullPlayerOpen = false },
+            onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+            onSeekToMs = { viewModel.playerController.seekTo(it) },
+            onSkipNext = { viewModel.playerController.skipNext() },
+            onSkipPrevious = { viewModel.playerController.skipPrevious() },
+            onToggleShuffle = { viewModel.playerController.toggleShuffle() },
+            onCycleRepeat = { viewModel.playerController.cycleRepeatMode() },
+            onJumpToQueueIndex = { viewModel.playerController.jumpToQueueIndex(it) },
+            onToggleFavorite = { viewModel.toggleFavorite(it) },
+            onToggleLyricVote = { viewModel.toggleCurrentLyricVote() },
+        )
     }
 }
 
+// ============================================================================
+// 1. HOME TAB (Quick Picks, Recently Played & YouTube Music Shelves)
+// ============================================================================
+
 @Composable
-private fun HomeReadyTab(
-    prefs: UserPreferencesState,
-    coreVersion: String,
+private fun HomeTabContent(
+    homeState: HomeUiState,
+    recentTracks: List<Track>,
+    activeTrackId: String?,
+    favoriteIds: Set<String>,
+    onRefresh: () -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onOpenCollection: (MediaCollectionItem) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
 ) {
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
-    val iconRes = if (tokens.style == AppThemeStyle.EXPRESIVO) {
+    val brandIcon = if (tokens.style == AppThemeStyle.EXPRESIVO) {
         R.drawable.ic_unheard_material
     } else {
         R.drawable.ic_unheard_guitar
     }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 28.dp)
+    LazyColumn(
+        contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
+        modifier = Modifier.fillMaxSize()
     ) {
-        Image(
-            painter = painterResource(id = iconRes),
-            contentDescription = "Unheard",
-            colorFilter = ColorFilter.tint(Color.White),
-            modifier = Modifier.size(116.dp)
-        )
+        // Brand Header
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painter = painterResource(id = brandIcon),
+                        contentDescription = "Unheard",
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = tokens.formatHeading("Unheard"),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = tokens.textPrimary,
+                    )
+                }
 
-        Spacer(Modifier.height(22.dp))
-
-        Text(
-            text = tokens.formatHeading(strings.shellReadyTitle),
-            style = MaterialTheme.typography.headlineMedium,
-            color = tokens.textPrimary,
-            textAlign = TextAlign.Center,
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        Text(
-            text = strings.shellReadySubtitle,
-            style = MaterialTheme.typography.bodyLarge,
-            color = tokens.textSecondary,
-            textAlign = TextAlign.Center,
-        )
-
-        Spacer(Modifier.height(18.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ThemedSectionBadge(text = "unheard-core v$coreVersion")
-            if (prefs.unheardUsername.isNotBlank()) {
-                ThemedSectionBadge(text = "@${prefs.unheardUsername}")
+                ThemedActionPillButton(
+                    text = strings.homeRefreshBtn,
+                    showArrowUpRight = false,
+                    onClick = onRefresh
+                )
             }
-            if (prefs.ytmConnected) {
-                ThemedSectionBadge(text = "YT Music")
+            Spacer(Modifier.height(14.dp))
+        }
+
+        // Recently Played (local lightweight history)
+        if (recentTracks.isNotEmpty()) {
+            item {
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    ThemedSectionBadge(text = strings.homeRecentlyPlayed)
+                    Spacer(Modifier.height(10.dp))
+                }
+                Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    recentTracks.take(4).forEach { track ->
+                        TrackRowItem(
+                            track = track,
+                            isActiveTrack = track.videoId == activeTrackId,
+                            isFavorite = track.videoId in favoriteIds,
+                            onPlayClick = { onPlayTrack(track, recentTracks) },
+                            onToggleFavorite = { onToggleFavorite(track) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+
+        if (homeState.isLoading && homeState.sections.isEmpty()) {
+            item {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 64.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = strings.homeLoading,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textSecondary
+                        )
+                    }
+                }
+            }
+        } else if (homeState.hasError && homeState.sections.isEmpty()) {
+            item {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 48.dp)
+                ) {
+                    ThemedActionPillButton(
+                        text = strings.homeOfflineRetry,
+                        showArrowUpRight = false,
+                        onClick = onRefresh
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(
+            items = homeState.sections,
+            key = { index, sec -> "${sec.title}_$index" }
+        ) { index, section ->
+            val headerLabel = section.title.ifBlank {
+                if (index == 0) strings.homeQuickPicks else "YouTube Music"
+            }
+            Column(modifier = Modifier.padding(bottom = 22.dp)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    ThemedSectionBadge(text = headerLabel)
+                }
+                Spacer(Modifier.height(12.dp))
+
+                if (section.tracks.isNotEmpty()) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                        section.tracks.take(6).forEach { track ->
+                            TrackRowItem(
+                                track = track,
+                                isActiveTrack = track.videoId == activeTrackId,
+                                isFavorite = track.videoId in favoriteIds,
+                                onPlayClick = { onPlayTrack(track, emptyList()) },
+                                onToggleFavorite = { onToggleFavorite(track) }
+                            )
+                        }
+                    }
+                }
+
+                if (section.collections.isNotEmpty()) {
+                    if (section.tracks.isNotEmpty()) Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(
+                            items = section.collections,
+                            key = { "${it.browseId}_${it.title}" }
+                        ) { col ->
+                            CollectionCardItem(
+                                item = col,
+                                onClick = { onOpenCollection(col) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
+// ============================================================================
+// 2. SEARCH TAB (Instant Search Bar, Live Suggestions & Type Filters)
+// ============================================================================
+
 @Composable
-private fun PlaceholderShellTab(
-    title: String,
-    subtitle: String,
+private fun SearchTabContent(
+    searchState: SearchUiState,
+    activeTrackId: String?,
+    favoriteIds: Set<String>,
+    onQueryChange: (String) -> Unit,
+    onSubmitSearch: (String?, SearchFilter?) -> Unit,
+    onPlayTrack: (Track) -> Unit,
+    onOpenCollection: (MediaCollectionItem) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
 ) {
     val tokens = LocalUnheardTokens.current
+    val strings = LocalStrings.current
+    val focusManager = LocalFocusManager.current
+
+    val filters = listOf(
+        SearchFilter.All to strings.filterAll,
+        SearchFilter.Songs to strings.filterSongs,
+        SearchFilter.Albums to strings.filterAlbums,
+        SearchFilter.Artists to strings.filterArtists,
+        SearchFilter.Playlists to strings.filterPlaylists,
+    )
+
     Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp)
+            .padding(top = 14.dp)
     ) {
-        Text(
-            text = tokens.formatHeading(title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = tokens.textPrimary,
-            textAlign = TextAlign.Center,
-        )
+        Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+            ThemedTextField(
+                value = searchState.query,
+                onValueChange = onQueryChange,
+                placeholder = strings.searchPlaceholder,
+                useMonospace = false,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        onSubmitSearch(null, null)
+                    }
+                ),
+                trailingContent = {
+                    if (searchState.query.isNotEmpty()) {
+                        Text(
+                            text = "✕",
+                            color = tokens.textMuted,
+                            fontSize = 15.sp,
+                            modifier = Modifier
+                                .clickable { onQueryChange("") }
+                                .padding(4.dp)
+                        )
+                    }
+                }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Filter Chips
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+        ) {
+            filters.forEach { (filter, label) ->
+                val selected = searchState.filter == filter
+                val chipShape = RoundedCornerShape(tokens.buttonRadius)
+                Box(
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(if (selected) Color.White else Color.Transparent, chipShape)
+                        .border(
+                            BorderStroke(
+                                width = if (tokens.style == AppThemeStyle.BRUTALISTA) 2.dp else 1.dp,
+                                color = if (selected) Color.White else tokens.borderSubtle
+                            ),
+                            chipShape
+                        )
+                        .clickable {
+                            focusManager.clearFocus()
+                            onSubmitSearch(null, filter)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = tokens.formatHeading(label),
+                        color = if (selected) Color.Black else tokens.textSecondary,
+                        fontFamily = tokens.headingFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyLarge,
-            color = tokens.textSecondary,
-            textAlign = TextAlign.Center,
-        )
+
+        // Live Autocomplete Suggestions
+        if (searchState.suggestions.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                searchState.suggestions.take(5).forEach { suggestion ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                focusManager.clearFocus()
+                                onSubmitSearch(suggestion, null)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = "↗",
+                            color = tokens.textMuted,
+                            fontFamily = tokens.monoFont,
+                            fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = suggestion,
+                            color = tokens.textPrimary,
+                            fontFamily = tokens.bodyFont,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+                HorizontalDivider(color = tokens.borderSubtle)
+            }
+        }
+
+        if (searchState.isSearching) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+            }
+        } else if (!searchState.hasSearchedOnce) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp)
+            ) {
+                Text(
+                    text = strings.searchIdlePrompt,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = tokens.textMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else if (searchState.tracks.isEmpty() && searchState.collections.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp)
+            ) {
+                Text(
+                    text = strings.searchNoResults,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = tokens.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (searchState.collections.isNotEmpty()) {
+                    item {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(
+                                items = searchState.collections,
+                                key = { "${it.browseId}_${it.title}" }
+                            ) { col ->
+                                CollectionCardItem(
+                                    item = col,
+                                    onClick = { onOpenCollection(col) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+
+                items(
+                    items = searchState.tracks,
+                    key = { it.videoId }
+                ) { track ->
+                    Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                        TrackRowItem(
+                            track = track,
+                            isActiveTrack = track.videoId == activeTrackId,
+                            isFavorite = track.videoId in favoriteIds,
+                            onPlayClick = { onPlayTrack(track) },
+                            onToggleFavorite = { onToggleFavorite(track) }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
+// ============================================================================
+// 3. LIBRARY TAB (Local Favorites + Google YouTube Music Playlists & Liked)
+// ============================================================================
+
 @Composable
-private fun SettingsTab(
+private fun LibraryTabContent(
+    viewModel: UnheardViewModel,
+    prefs: UserPreferencesState,
+    libraryState: LibraryUiState,
+    favoriteTracks: List<Track>,
+    favoriteIds: Set<String>,
+    activeTrackId: String?,
+    onPlayAllFavorites: (Boolean) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onOpenCollection: (MediaCollectionItem) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+) {
+    val tokens = LocalUnheardTokens.current
+    val strings = LocalStrings.current
+    var showYtmWebView by remember { mutableStateOf(false) }
+
+    if (showYtmWebView) {
+        YtmLoginWebViewDialog(
+            onDismiss = { showYtmWebView = false },
+            onCookiesCaptured = { cookies ->
+                viewModel.saveYoutubeMusicCookies(cookies)
+                showYtmWebView = false
+            }
+        )
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item {
+            Text(
+                text = tokens.formatHeading(strings.navLibrary),
+                style = MaterialTheme.typography.displayMedium,
+                color = tokens.textPrimary,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+
+        // Local Favorites Section
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                ThemedSectionBadge(text = "${strings.libraryFavoritesTitle} (${favoriteTracks.size})")
+                if (favoriteTracks.isNotEmpty()) {
+                    ThemedActionPillButton(
+                        text = strings.shuffleBtn,
+                        showArrowUpRight = false,
+                        onClick = { onPlayAllFavorites(true) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (favoriteTracks.isEmpty()) {
+            item {
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    ThemedCard(contentPadding = PaddingValues(18.dp)) {
+                        Text(
+                            text = strings.libraryFavoritesEmpty,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(
+                items = favoriteTracks,
+                key = { "fav_${it.videoId}" }
+            ) { track ->
+                Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    TrackRowItem(
+                        track = track,
+                        isActiveTrack = track.videoId == activeTrackId,
+                        isFavorite = true,
+                        onPlayClick = { onPlayTrack(track, favoriteTracks) },
+                        onToggleFavorite = { onToggleFavorite(track) }
+                    )
+                }
+            }
+        }
+
+        // YouTube Music Account Library Section
+        item {
+            Spacer(Modifier.height(24.dp))
+            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                ThemedSectionBadge(text = strings.libraryYtmTitle)
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (!prefs.ytmConnected) {
+            item {
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    ThemedCard(contentPadding = PaddingValues(18.dp)) {
+                        Text(
+                            text = strings.libraryConnectYtmDesc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textSecondary,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ThemedActionPillButton(
+                                text = strings.settingsConnectBtn,
+                                showArrowUpRight = true,
+                                onClick = { showYtmWebView = true }
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (libraryState.isLoadingYtm) {
+            item {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp)
+                ) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = libraryState.ytmSections,
+                key = { idx, sec -> "ytm_lib_${sec.title}_$idx" }
+            ) { _, sec ->
+                if (sec.collections.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(
+                            items = sec.collections,
+                            key = { "libcol_${it.browseId}" }
+                        ) { col ->
+                            CollectionCardItem(
+                                item = col,
+                                onClick = { onOpenCollection(col) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
+
+                if (sec.tracks.isNotEmpty()) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                        sec.tracks.take(15).forEach { track ->
+                            TrackRowItem(
+                                track = track,
+                                isActiveTrack = track.videoId == activeTrackId,
+                                isFavorite = track.videoId in favoriteIds,
+                                onPlayClick = { onPlayTrack(track, sec.tracks) },
+                                onToggleFavorite = { onToggleFavorite(track) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 4. SETTINGS TAB (Themes, 5 Languages, Shader, Accounts, Clear Cache, Restart)
+// ============================================================================
+
+@Composable
+private fun SettingsTabContent(
     viewModel: UnheardViewModel,
     prefs: UserPreferencesState,
     onRestartOnboarding: () -> Unit,
@@ -247,8 +827,6 @@ private fun SettingsTab(
 
     var showYtmWebView by remember { mutableStateOf(false) }
     var unheardCodeField by remember { mutableStateOf("") }
-    var geminiField by remember { mutableStateOf("") }
-    var openRouterField by remember { mutableStateOf("") }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
 
     if (showYtmWebView) {
@@ -265,7 +843,7 @@ private fun SettingsTab(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 18.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
         Text(
             text = tokens.formatHeading(strings.settingsHeader),
@@ -273,7 +851,7 @@ private fun SettingsTab(
             color = tokens.textPrimary,
         )
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(20.dp))
 
         // 1. Appearance & Language
         ThemedCard(contentPadding = PaddingValues(18.dp)) {
@@ -506,136 +1084,26 @@ private fun SettingsTab(
 
         Spacer(Modifier.height(16.dp))
 
-        // 3. AI Keys
+        // 3. Memory & Cache
         ThemedCard(contentPadding = PaddingValues(18.dp)) {
-            ThemedSectionBadge(text = strings.settingsAiSection)
-
-            Spacer(Modifier.height(14.dp))
-
-            // Gemini
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    Text(
-                        text = tokens.formatHeading(strings.aiGeminiTitle),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.textPrimary,
-                    )
-                    Text(
-                        text = if (prefs.geminiConfigured) strings.settingsKeySaved else strings.settingsKeyNotSet,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary,
-                    )
+            ThemedSectionBadge(text = strings.settingsStorageSection)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = strings.settingsClearCacheDesc,
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.textSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+            ThemedActionPillButton(
+                text = strings.settingsClearCacheBtn,
+                showArrowUpRight = false,
+                onClick = {
+                    viewModel.clearCacheAndHistory()
+                    feedbackMessage = strings.settingsCacheClearedMsg
                 }
-                if (prefs.geminiConfigured) {
-                    ThemedActionPillButton(
-                        text = strings.settingsClearKeyBtn,
-                        showArrowUpRight = false,
-                        onClick = { viewModel.clearGeminiKey() }
-                    )
-                }
-            }
-
-            if (!prefs.geminiConfigured) {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ThemedTextField(
-                        value = geminiField,
-                        onValueChange = { geminiField = it },
-                        placeholder = strings.aiGeminiPlaceholder,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    ThemedActionPillButton(
-                        text = strings.aiTestKeyBtn,
-                        showArrowUpRight = false,
-                        enabled = geminiField.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                val ok = viewModel.validateAndSaveGeminiKey(geminiField).getOrDefault(false)
-                                feedbackMessage = if (ok) {
-                                    geminiField = ""
-                                    strings.aiKeyValid
-                                } else {
-                                    strings.aiKeyInvalid
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = tokens.borderSubtle)
-            Spacer(Modifier.height(14.dp))
-
-            // OpenRouter
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    Text(
-                        text = tokens.formatHeading(strings.aiOpenRouterTitle),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.textPrimary,
-                    )
-                    Text(
-                        text = if (prefs.openRouterConfigured) strings.settingsKeySaved else strings.settingsKeyNotSet,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary,
-                    )
-                }
-                if (prefs.openRouterConfigured) {
-                    ThemedActionPillButton(
-                        text = strings.settingsClearKeyBtn,
-                        showArrowUpRight = false,
-                        onClick = { viewModel.clearOpenRouterKey() }
-                    )
-                }
-            }
-
-            if (!prefs.openRouterConfigured) {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ThemedTextField(
-                        value = openRouterField,
-                        onValueChange = { openRouterField = it },
-                        placeholder = strings.aiOpenRouterPlaceholder,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    ThemedActionPillButton(
-                        text = strings.aiTestKeyBtn,
-                        showArrowUpRight = false,
-                        enabled = openRouterField.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                val ok = viewModel.validateAndSaveOpenRouterKey(openRouterField).getOrDefault(false)
-                                feedbackMessage = if (ok) {
-                                    openRouterField = ""
-                                    strings.aiKeyValid
-                                } else {
-                                    strings.aiKeyInvalid
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-
+            )
             if (feedbackMessage != null) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = feedbackMessage.orEmpty(),
                     style = MaterialTheme.typography.bodyMedium,
@@ -646,7 +1114,7 @@ private fun SettingsTab(
 
         Spacer(Modifier.height(16.dp))
 
-        // 4. Restart Onboarding Flow
+        // 4. Restart 4-Screen Onboarding Flow
         ThemedCard(contentPadding = PaddingValues(18.dp)) {
             ThemedSectionBadge(text = strings.settingsOnboardingSection)
             Spacer(Modifier.height(10.dp))
@@ -662,9 +1130,23 @@ private fun SettingsTab(
             )
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Unheard v0.2.0 · unheard-core v${viewModel.coreVersion}",
+            color = tokens.textMuted,
+            fontFamily = tokens.monoFont,
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
+        )
     }
 }
+
+// ============================================================================
+// TRUE EDGE-TO-EDGE BOTTOM NAVIGATION BAR (Zero Black Strip on Android 14)
+// ============================================================================
 
 @Composable
 private fun ThemedBottomNavBar(
@@ -682,13 +1164,18 @@ private fun ThemedBottomNavBar(
         MainTab.SETTINGS to strings.navSettings,
     )
 
+    val barSurfaceColor = if (tokens.style == AppThemeStyle.EXPRESIVO) {
+        Color(0xFF161619)
+    } else {
+        Color.Black
+    }
+
+    // Outer background extends all the way down behind the gesture navigation pill;
+    // navigationBarsPadding() is applied EXCLUSIVELY inside the inner Row!
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (tokens.style == AppThemeStyle.EXPRESIVO) Color(0xFF161619) else Color.Black
-            )
-            .navigationBarsPadding()
+            .background(barSurfaceColor)
     ) {
         HorizontalDivider(
             thickness = if (isBrutal) 2.2.dp else 1.dp,
@@ -700,13 +1187,12 @@ private fun ThemedBottomNavBar(
             horizontalArrangement = Arrangement.SpaceAround,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
             items.forEach { (tab, label) ->
                 val selected = tab == activeTab
-                val pillShape = RoundedCornerShape(
-                    if (isBrutal) 0.dp else 999.dp
-                )
+                val pillShape = RoundedCornerShape(if (isBrutal) 0.dp else 999.dp)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -721,7 +1207,7 @@ private fun ThemedBottomNavBar(
                             pillShape
                         )
                         .clickable { onSelectTab(tab) }
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                        .padding(vertical = 7.dp, horizontal = 4.dp)
                 ) {
                     NavTabGlyph(
                         tab = tab,
@@ -731,7 +1217,7 @@ private fun ThemedBottomNavBar(
                             else -> tokens.textMuted
                         }
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         text = tokens.formatHeading(label),
                         color = when {

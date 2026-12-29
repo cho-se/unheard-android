@@ -1,10 +1,8 @@
 package com.chose.unheard.ui.components
 
 import android.annotation.SuppressLint
-import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
@@ -41,7 +39,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.chose.unheard.data.AppThemeStyle
-import com.chose.unheard.data.PkceHelper
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 
@@ -179,103 +176,6 @@ fun YtmLoginWebViewDialog(
                             }
                         }
                         loadUrl("https://music.youtube.com")
-                    }
-                }
-            )
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun OpenRouterPkceWebViewDialog(
-    authUrl: String,
-    onDismiss: () -> Unit,
-    onCodeIntercepted: (String) -> Unit,
-) {
-    val tokens = LocalUnheardTokens.current
-    var isLoading by remember { mutableStateOf(true) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(tokens.background)
-                .statusBarsPadding()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                ThemedBackButton(onClick = onDismiss)
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = tokens.formatHeading("OpenRouter OAuth PKCE"),
-                    color = tokens.textPrimary,
-                    fontFamily = tokens.headingFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                )
-            }
-
-            if (isLoading) {
-                LinearProgressIndicator(
-                    color = Color.White,
-                    trackColor = tokens.borderSubtle,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                )
-            }
-
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): Boolean {
-                                val target = request?.url ?: return false
-                                if (target.toString().startsWith(PkceHelper.CALLBACK_URI)) {
-                                    val code = target.getQueryParameter("code").orEmpty()
-                                    if (code.isNotBlank()) {
-                                        onCodeIntercepted(code)
-                                    } else {
-                                        onDismiss()
-                                    }
-                                    return true
-                                }
-                                return false
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                isLoading = false
-                                if (url != null && url.startsWith(PkceHelper.CALLBACK_URI)) {
-                                    val code = Uri.parse(url).getQueryParameter("code").orEmpty()
-                                    if (code.isNotBlank()) {
-                                        onCodeIntercepted(code)
-                                    }
-                                }
-                            }
-                        }
-                        loadUrl(authUrl)
                     }
                 }
             )

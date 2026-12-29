@@ -67,8 +67,6 @@ data class UserPreferencesState(
     val unheardUserId: String = "",
     val unheardAvatarUrl: String = "",
     val ytmConnected: Boolean = false,
-    val geminiConfigured: Boolean = false,
-    val openRouterConfigured: Boolean = false,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -82,8 +80,6 @@ class PreferencesRepository(private val context: Context) {
         val UNHEARD_USER_ID = stringPreferencesKey("unheard_user_id")
         val UNHEARD_AVATAR_URL = stringPreferencesKey("unheard_avatar_url")
         val YTM_CONNECTED = booleanPreferencesKey("ytm_connected")
-        val GEMINI_CONFIGURED = booleanPreferencesKey("gemini_configured")
-        val OPENROUTER_CONFIGURED = booleanPreferencesKey("openrouter_configured")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.dataStore.data.map { prefs ->
@@ -97,8 +93,6 @@ class PreferencesRepository(private val context: Context) {
             unheardUserId = prefs[Keys.UNHEARD_USER_ID] ?: "",
             unheardAvatarUrl = prefs[Keys.UNHEARD_AVATAR_URL] ?: "",
             ytmConnected = prefs[Keys.YTM_CONNECTED] ?: false,
-            geminiConfigured = prefs[Keys.GEMINI_CONFIGURED] ?: false,
-            openRouterConfigured = prefs[Keys.OPENROUTER_CONFIGURED] ?: false,
         )
     }
 
@@ -143,13 +137,5 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setYtmConnected(connected: Boolean) {
         context.dataStore.edit { it[Keys.YTM_CONNECTED] = connected }
-    }
-
-    suspend fun setGeminiConfigured(configured: Boolean) {
-        context.dataStore.edit { it[Keys.GEMINI_CONFIGURED] = configured }
-    }
-
-    suspend fun setOpenRouterConfigured(configured: Boolean) {
-        context.dataStore.edit { it[Keys.OPENROUTER_CONFIGURED] = configured }
     }
 }

@@ -1,11 +1,6 @@
 package com.chose.unheard.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,21 +32,29 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.chose.unheard.R
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.i18n.LocalStrings
@@ -68,12 +71,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Screen 2 — Tema (based faithfully on Tema/Material.jpeg, Simple.jpeg, Neo-brutalista.jpeg).
- * - Live theme switching across the whole screen on card tap.
- * - Distinct animated mini-player preview inside the selected card.
- * - Animated Shader switch (default true).
- * - STRICT RULE: AmbientShaderBackground is visible and reacting to the switch ONLY on this screen
- *   during the onboarding flow.
+ * Screen 2 — Tema (based faithfully on Tema/{Material, Simple, Neo-brutalista}.jpeg).
+ * - Driven by a single 60fps lifecycle-aware clock read only inside Canvas / graphicsLayer (zero recompositions!).
+ * - STRICT ONBOARDING RULE: AmbientShaderBackground is rendered ONLY on this screen during onboarding.
  */
 @Composable
 fun ThemeSelectionScreen(
@@ -86,46 +86,33 @@ fun ThemeSelectionScreen(
 ) {
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    val miniAnim = rememberInfiniteTransition(label = "mini_player_live")
-    val wavePhase by miniAnim.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_phase"
-    )
-    val progressLoop by miniAnim.animateFloat(
-        initialValue = 0.24f,
-        targetValue = 0.76f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "progress_loop"
-    )
-    val microPulse by miniAnim.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 950),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "micro_pulse"
-    )
+    var clockSec by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastNanos = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    if (lastNanos != 0L) {
+                        val dt = ((now - lastNanos).coerceAtMost(64_000_000L)) / 1_000_000_000f
+                        clockSec = (clockSec + dt) % 3600f
+                    }
+                    lastNanos = now
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(tokens.background)
     ) {
-        // STRICT ONBOARDING SHADER RULE: Visible ONLY on this Tema screen when switch is ON
         AnimatedVisibility(
             visible = shaderEnabled,
-            enter = fadeIn(tween(420)),
-            exit = fadeOut(tween(320)),
+            enter = fadeIn(tween(380)),
+            exit = fadeOut(tween(280)),
             modifier = Modifier.fillMaxSize()
         ) {
             AmbientShaderBackground(
@@ -162,7 +149,6 @@ fun ThemeSelectionScreen(
 
             Spacer(Modifier.height(24.dp))
 
-            // Card 1: Expresivo
             ThemeOptionCard(
                 title = strings.themeExpressiveName,
                 description = strings.themeExpressiveDesc,
@@ -172,15 +158,13 @@ fun ThemeSelectionScreen(
                 miniPlayer = {
                     ExpressiveMiniPlayerPreview(
                         animate = selectedStyle == AppThemeStyle.EXPRESIVO,
-                        wavePhase = wavePhase,
-                        pulse = microPulse,
+                        clockProvider = { clockSec },
                     )
                 }
             )
 
             Spacer(Modifier.height(14.dp))
 
-            // Card 2: Simple
             ThemeOptionCard(
                 title = strings.themeSimpleName,
                 description = strings.themeSimpleDesc,
@@ -190,14 +174,13 @@ fun ThemeSelectionScreen(
                 miniPlayer = {
                     SimpleMiniPlayerPreview(
                         animate = selectedStyle == AppThemeStyle.SIMPLE,
-                        progress = progressLoop,
+                        clockProvider = { clockSec },
                     )
                 }
             )
 
             Spacer(Modifier.height(14.dp))
 
-            // Card 3: Brutalista
             ThemeOptionCard(
                 title = strings.themeBrutalistName,
                 description = strings.themeBrutalistDesc,
@@ -207,15 +190,13 @@ fun ThemeSelectionScreen(
                 miniPlayer = {
                     BrutalistMiniPlayerPreview(
                         animate = selectedStyle == AppThemeStyle.BRUTALISTA,
-                        progress = progressLoop,
-                        pulse = microPulse,
+                        clockProvider = { clockSec },
                     )
                 }
             )
 
             Spacer(Modifier.height(16.dp))
 
-            // Shader Toggle Card
             ThemedCard(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)
             ) {
@@ -396,8 +377,7 @@ private fun ThemeRadioCircle(selected: Boolean) {
 @Composable
 private fun ExpressiveMiniPlayerPreview(
     animate: Boolean,
-    wavePhase: Float,
-    pulse: Float,
+    clockProvider: () -> Float,
 ) {
     Column(
         modifier = Modifier
@@ -444,21 +424,21 @@ private fun ExpressiveMiniPlayerPreview(
 
         Spacer(Modifier.height(8.dp))
 
-        // Wavy sinusoidal progress bar matching Material.jpeg
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(10.dp)
         ) {
+            val tSec = if (animate) clockProvider() else 0.4f
             val path = Path()
             val midY = size.height / 2f
             val amp = size.height * 0.34f
-            val phase = if (animate) wavePhase else 0.8f
-            val steps = 36
+            val phase = tSec * 3.1f
+            val steps = 32
             for (i in 0..steps) {
-                val t = i.toFloat() / steps
-                val x = t * size.width
-                val y = midY + sin(t * 3.0f * PI.toFloat() * 2f - phase) * amp
+                val u = i.toFloat() / steps
+                val x = u * size.width
+                val y = midY + sin(u * 3.0f * PI.toFloat() * 2f - phase) * amp
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             drawPath(
@@ -480,7 +460,11 @@ private fun ExpressiveMiniPlayerPreview(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(20.dp)
-                    .scale(if (animate) pulse else 1f)
+                    .graphicsLayer {
+                        val s = if (animate) 1f + 0.06f * sin(clockProvider() * 3.6f) else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(CircleShape)
                     .background(Color(0xFFEAEAF0))
             ) {
@@ -494,9 +478,8 @@ private fun ExpressiveMiniPlayerPreview(
 @Composable
 private fun SimpleMiniPlayerPreview(
     animate: Boolean,
-    progress: Float,
+    clockProvider: () -> Float,
 ) {
-    val activeProgress = if (animate) progress else 0.38f
     Column(
         modifier = Modifier
             .width(138.dp)
@@ -539,6 +522,11 @@ private fun SimpleMiniPlayerPreview(
                 .fillMaxWidth()
                 .height(8.dp)
         ) {
+            val activeProgress = if (animate) {
+                0.5f + 0.30f * sin(clockProvider() * 1.6f)
+            } else {
+                0.38f
+            }
             val y = size.height / 2f
             val dotX = size.width * activeProgress
             drawLine(
@@ -579,10 +567,8 @@ private fun SimpleMiniPlayerPreview(
 @Composable
 private fun BrutalistMiniPlayerPreview(
     animate: Boolean,
-    progress: Float,
-    pulse: Float,
+    clockProvider: () -> Float,
 ) {
-    val activeProgress = if (animate) progress else 0.42f
     Box(
         modifier = Modifier
             .padding(end = 4.dp, bottom = 4.dp)
@@ -605,7 +591,13 @@ private fun BrutalistMiniPlayerPreview(
                     Canvas(
                         modifier = Modifier
                             .size(13.dp)
-                            .scale(if (animate) pulse else 1f)
+                            .graphicsLayer {
+                                if (animate) {
+                                    // Stepped mechanical tick rotation for Neo-brutalist feel
+                                    val step = (clockProvider() * 2.5f).toInt()
+                                    rotationZ = (step % 8) * 22.5f
+                                }
+                            }
                     ) {
                         val cx = size.width / 2f
                         val cy = size.height / 2f
@@ -650,6 +642,12 @@ private fun BrutalistMiniPlayerPreview(
                     .fillMaxWidth()
                     .height(8.dp)
             ) {
+                val activeProgress = if (animate) {
+                    val stepped = ((clockProvider() * 2.0f).toInt() % 6)
+                    0.22f + stepped * 0.11f
+                } else {
+                    0.42f
+                }
                 val y = size.height / 2f
                 val dotX = size.width * activeProgress
                 drawLine(

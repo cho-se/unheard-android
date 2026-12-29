@@ -1,15 +1,11 @@
 package com.chose.unheard.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,13 +26,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -52,8 +46,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.data.AppThemeStyle
-import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
+import com.chose.unheard.ui.theme.themedInteractivePress
 
 /**
  * Draws the neo-brutalist hard white offset shadow when active theme is BRUTALISTA.
@@ -91,19 +85,9 @@ fun ThemedCard(
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && tokens.style == AppThemeStyle.EXPRESIVO) 0.985f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "card_spring"
-    )
 
     Box(
         modifier = modifier
-            .scale(scale)
             .padding(
                 end = if (isBrutal) tokens.hardShadowOffset else 0.dp,
                 bottom = if (isBrutal) tokens.hardShadowOffset else 0.dp
@@ -116,6 +100,17 @@ fun ThemedCard(
     ) {
         val baseMod = Modifier
             .fillMaxWidth()
+            .let { mod ->
+                if (onClick != null) {
+                    mod.themedInteractivePress(
+                        style = tokens.style,
+                        interactionSource = interactionSource,
+                        brutalOffset = tokens.hardShadowOffset
+                    )
+                } else {
+                    mod
+                }
+            }
             .clip(shape)
             .background(bgColor, shape)
             .border(BorderStroke(borderW, borderColor), shape)
@@ -146,17 +141,7 @@ fun ThemedPrimaryButton(
     val tokens = LocalUnheardTokens.current
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
     val shape = RoundedCornerShape(tokens.buttonRadius)
-
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && tokens.style == AppThemeStyle.EXPRESIVO) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "primary_btn_spring"
-    )
 
     val fill = if (enabled) tokens.primaryFill else tokens.disabledFill
     val textColor = if (enabled) tokens.onPrimaryFill else tokens.onDisabledFill
@@ -165,7 +150,6 @@ fun ThemedPrimaryButton(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .scale(scale)
             .padding(
                 end = if (isBrutal) tokens.hardShadowOffset else 0.dp,
                 bottom = if (isBrutal) tokens.hardShadowOffset else 0.dp
@@ -181,11 +165,16 @@ fun ThemedPrimaryButton(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp)
+                .themedInteractivePress(
+                    style = tokens.style,
+                    interactionSource = interactionSource,
+                    enabled = enabled,
+                    brutalOffset = tokens.hardShadowOffset
+                )
                 .clip(shape)
                 .background(fill, shape)
                 .let { mod ->
                     if (isBrutal) {
-                        // Black 2.4dp frame separates white fill from hard white drop shadow (per Neo-brutalista.jpeg)
                         val frameColor = if (enabled) Color.Black else Color(0xFF626268)
                         mod.border(BorderStroke(2.4.dp, frameColor), shape)
                     } else {
@@ -223,17 +212,7 @@ fun ThemedSecondaryButton(
     val tokens = LocalUnheardTokens.current
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
     val shape = RoundedCornerShape(tokens.buttonRadius)
-
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && tokens.style == AppThemeStyle.EXPRESIVO) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "secondary_btn_spring"
-    )
 
     val borderColor = when (tokens.style) {
         AppThemeStyle.EXPRESIVO -> Color(0xFF70707A)
@@ -244,7 +223,6 @@ fun ThemedSecondaryButton(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .scale(scale)
             .padding(
                 end = if (isBrutal) tokens.hardShadowOffset else 0.dp,
                 bottom = if (isBrutal) tokens.hardShadowOffset else 0.dp
@@ -260,6 +238,12 @@ fun ThemedSecondaryButton(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp)
+                .themedInteractivePress(
+                    style = tokens.style,
+                    interactionSource = interactionSource,
+                    enabled = enabled,
+                    brutalOffset = tokens.hardShadowOffset
+                )
                 .clip(shape)
                 .background(
                     if (tokens.style == AppThemeStyle.EXPRESIVO) Color(0xFF0E0E10) else Color.Black,
@@ -293,19 +277,24 @@ fun ThemedBackButton(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalUnheardTokens.current
-    val strings = LocalStrings.current
+    val interactionSource = remember { MutableInteractionSource() }
 
     when (tokens.style) {
         AppThemeStyle.EXPRESIVO -> {
-            Surface(
-                onClick = onClick,
-                shape = CircleShape,
-                color = Color(0xFF1F1F23),
-                modifier = modifier.size(44.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = modifier
+                    .size(44.dp)
+                    .themedInteractivePress(tokens.style, interactionSource)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1F1F23), CircleShape)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    ArrowBackVector(color = tokens.textPrimary)
-                }
+                ArrowBackVector(color = tokens.textPrimary)
             }
         }
 
@@ -314,8 +303,13 @@ fun ThemedBackButton(
                 contentAlignment = Alignment.CenterStart,
                 modifier = modifier
                     .size(44.dp)
+                    .themedInteractivePress(tokens.style, interactionSource)
                     .clip(CircleShape)
-                    .clickable(onClick = onClick)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
             ) {
                 ArrowBackVector(color = Color.White)
             }
@@ -331,9 +325,14 @@ fun ThemedBackButton(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(44.dp)
+                        .themedInteractivePress(tokens.style, interactionSource, brutalOffset = 5.dp)
                         .background(Color.Black)
                         .border(BorderStroke(2.4.dp, Color.White))
-                        .clickable(onClick = onClick)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick
+                        )
                 ) {
                     ArrowBackVector(color = Color.White)
                 }
@@ -405,14 +404,17 @@ fun ThemedActionPillButton(
     enabled: Boolean = true,
 ) {
     val tokens = LocalUnheardTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+
     when (tokens.style) {
         AppThemeStyle.EXPRESIVO -> {
             Surface(
                 onClick = onClick,
                 enabled = enabled,
+                interactionSource = interactionSource,
                 shape = RoundedCornerShape(999.dp),
                 color = if (enabled) Color.White else tokens.disabledFill,
-                modifier = modifier
+                modifier = modifier.themedInteractivePress(tokens.style, interactionSource, enabled)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -440,10 +442,11 @@ fun ThemedActionPillButton(
             Surface(
                 onClick = onClick,
                 enabled = enabled,
+                interactionSource = interactionSource,
                 shape = RoundedCornerShape(999.dp),
                 color = Color.Black,
                 border = BorderStroke(1.3.dp, if (enabled) Color.White else tokens.borderSubtle),
-                modifier = modifier
+                modifier = modifier.themedInteractivePress(tokens.style, interactionSource, enabled)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -476,9 +479,15 @@ fun ThemedActionPillButton(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .themedInteractivePress(tokens.style, interactionSource, enabled, brutalOffset = 4.dp)
                         .background(Color.White)
                         .border(BorderStroke(2.dp, Color.Black))
-                        .clickable(enabled = enabled, onClick = onClick)
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick
+                        )
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -522,7 +531,7 @@ fun ThemedTextField(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .height(52.dp)
             .clip(shape)
             .background(tokens.inputSurface, shape)
             .border(
@@ -540,7 +549,8 @@ fun ThemedTextField(
                     text = placeholder,
                     color = tokens.textMuted,
                     fontFamily = font,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
+                    maxLines = 1,
                 )
             }
             BasicTextField(
@@ -554,7 +564,7 @@ fun ThemedTextField(
                 textStyle = TextStyle(
                     color = tokens.textPrimary,
                     fontFamily = font,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Normal,
                 ),
                 modifier = Modifier.fillMaxWidth()
@@ -573,30 +583,9 @@ fun ArrowBackVector(color: Color, size: Dp = 20.dp) {
         val stroke = 2.dp.toPx()
         val w = this.size.width
         val h = this.size.height
-        // Horizontal shaft
-        drawLine(
-            color = color,
-            start = Offset(w * 0.85f, h * 0.5f),
-            end = Offset(w * 0.16f, h * 0.5f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        // Upper wing
-        drawLine(
-            color = color,
-            start = Offset(w * 0.46f, h * 0.20f),
-            end = Offset(w * 0.15f, h * 0.5f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        // Lower wing
-        drawLine(
-            color = color,
-            start = Offset(w * 0.46f, h * 0.80f),
-            end = Offset(w * 0.15f, h * 0.5f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
+        drawLine(color, Offset(w * 0.85f, h * 0.5f), Offset(w * 0.16f, h * 0.5f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.46f, h * 0.20f), Offset(w * 0.15f, h * 0.5f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.46f, h * 0.80f), Offset(w * 0.15f, h * 0.5f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -606,27 +595,9 @@ fun ArrowUpRightVector(color: Color, size: Dp = 15.dp) {
         val stroke = 1.9.dp.toPx()
         val w = this.size.width
         val h = this.size.height
-        drawLine(
-            color = color,
-            start = Offset(w * 0.18f, h * 0.82f),
-            end = Offset(w * 0.82f, h * 0.18f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.34f, h * 0.18f),
-            end = Offset(w * 0.82f, h * 0.18f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.82f, h * 0.18f),
-            end = Offset(w * 0.82f, h * 0.66f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
+        drawLine(color, Offset(w * 0.18f, h * 0.82f), Offset(w * 0.82f, h * 0.18f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.34f, h * 0.18f), Offset(w * 0.82f, h * 0.18f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.82f, h * 0.18f), Offset(w * 0.82f, h * 0.66f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 

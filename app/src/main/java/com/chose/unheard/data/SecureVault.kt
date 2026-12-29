@@ -13,8 +13,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Zero-bloat hardware-backed encrypted credential storage using AndroidKeyStore AES-256-GCM.
- * Keeps Unheard tokens, YouTube Music session cookies, and AI API keys strictly local and encrypted.
+ * Hardware-backed encrypted credential storage using AndroidKeyStore AES-256-GCM.
+ * Keeps Unheard tokens and YouTube Music session cookies strictly local and encrypted.
  */
 class SecureVault(context: Context) {
 
@@ -30,9 +30,6 @@ class SecureVault(context: Context) {
 
         private const val KEY_UNHEARD_TOKEN = "unheard_token"
         private const val KEY_YTM_COOKIES = "ytm_cookies"
-        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
-        private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
-        private const val KEY_PKCE_VERIFIER = "openrouter_pkce_verifier"
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -103,16 +100,4 @@ class SecureVault(context: Context) {
     var ytmCookies: String?
         get() = getDecrypted(KEY_YTM_COOKIES)
         set(value) = putEncrypted(KEY_YTM_COOKIES, value)
-
-    var geminiApiKey: String?
-        get() = getDecrypted(KEY_GEMINI_API_KEY)
-        set(value) = putEncrypted(KEY_GEMINI_API_KEY, value)
-
-    var openRouterApiKey: String?
-        get() = getDecrypted(KEY_OPENROUTER_API_KEY)
-        set(value) = putEncrypted(KEY_OPENROUTER_API_KEY, value)
-
-    var pendingPkceVerifier: String?
-        get() = getDecrypted(KEY_PKCE_VERIFIER)
-        set(value) = putEncrypted(KEY_PKCE_VERIFIER, value)
 }

@@ -3,21 +3,24 @@ package com.chose.unheard.ui.components
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.chose.unheard.data.AppThemeStyle
 import kotlin.math.cos
 import kotlin.math.sin
@@ -27,6 +30,9 @@ private const val AGSL_FLUID_MESH_SRC = """
 uniform float2 uResolution;
 uniform float uTime;
 uniform float uIntensity;
+uniform float3 uBaseColor;
+uniform float3 uColorA;
+uniform float3 uColorB;
 
 float2 rot2d(float2 p, float a) {
     float c = cos(a);
@@ -50,57 +56,71 @@ half4 main(float2 fragCoord) {
 
     float waveA = 0.5 + 0.5 * sin(q1.x * 3.4 + q1.y * 2.3 + t * 0.8);
     float waveB = 0.5 + 0.5 * cos(q2.y * 3.0 - q2.x * 2.1 - t * 0.6);
-    float radial = smoothstep(1.15, 0.05, length(p + warp * 0.5));
+    float radial = smoothstep(1.22, 0.04, length(p + warp * 0.5));
 
-    float energy = clamp((waveA * 0.55 + waveB * 0.45) * radial * uIntensity, 0.0, 1.0);
+    float energy = clamp((waveA * 0.56 + waveB * 0.44) * radial * uIntensity, 0.0, 1.0);
 
-    half3 baseDark = half3(0.03, 0.03, 0.038);
-    half3 mistWarm = half3(0.17, 0.175, 0.205);
-    half3 mistCool = half3(0.11, 0.12, 0.145);
-
-    half3 mixedMist = mix(mistCool, mistWarm, half(waveA));
-    half3 finalCol = mix(baseDark, mixedMist, half(energy));
+    half3 mixedMist = mix(half3(uColorB), half3(uColorA), half(waveA));
+    half3 finalCol = mix(half3(uBaseColor), mixedMist, half(energy));
     return half4(finalCol, 1.0);
 }
 """
 
 /**
- * Lightweight GPU-accelerated fluid ambient shader.
- * - Android 13+ (API 33+): native AGSL RuntimeShader
- * - Android 8.0–12L (API 26–32): hardware Canvas radial mesh fallback
+ * Lightweight GPU-accelerated fluid ambient shader driven by album artwork dominant colors.
+ * Automatically pauses frame updates when the app moves to background (Lifecycle < STARTED).
  */
 @Composable
 fun AmbientShaderBackground(
     style: AppThemeStyle,
     modifier: Modifier = Modifier,
+    palette: ShaderPalette = ShaderPalette.DefaultMonochrome,
 ) {
-    val transition = rememberInfiniteTransition(label = "ambient_shader_clock")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 62.831852f, // 20 * PI seamless cycle
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 48_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shader_phase"
-    )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var phase by remember { mutableFloatStateOf(0f) }
+
+    // Automatically suspends GPU shader loop when app is backgrounded or screen turns off
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastNanos = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    if (lastNanos != 0L) {
+                        val dtSec = ((now - lastNanos).coerceAtMost(64_000_000L)) / 1_000_000_000f
+                        phase = (phase + dtSec * 1.15f) % 628.31854f
+                    }
+                    lastNanos = now
+                }
+            }
+        }
+    }
+
+    val colorA by animateColorAsState(palette.primary, tween(700), label = "shader_col_a")
+    val colorB by animateColorAsState(palette.secondary, tween(700), label = "shader_col_b")
+    val baseColor by animateColorAsState(palette.deepBase, tween(700), label = "shader_col_base")
 
     val intensity = when (style) {
         AppThemeStyle.EXPRESIVO -> 1.0f
-        AppThemeStyle.SIMPLE -> 0.78f
-        AppThemeStyle.BRUTALISTA -> 0.65f
+        AppThemeStyle.SIMPLE -> 0.82f
+        AppThemeStyle.BRUTALISTA -> 0.72f
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         AgslFluidCanvas(
             phase = phase,
             intensity = intensity,
+            baseColor = baseColor,
+            colorA = colorA,
+            colorB = colorB,
             modifier = modifier,
         )
     } else {
         CanvasFluidFallback(
             phase = phase,
             intensity = intensity,
+            baseColor = baseColor,
+            colorA = colorA,
+            colorB = colorB,
             modifier = modifier,
         )
     }
@@ -111,6 +131,9 @@ fun AmbientShaderBackground(
 private fun AgslFluidCanvas(
     phase: Float,
     intensity: Float,
+    baseColor: Color,
+    colorA: Color,
+    colorB: Color,
     modifier: Modifier = Modifier,
 ) {
     val runtimeShader = remember { RuntimeShader(AGSL_FLUID_MESH_SRC) }
@@ -120,6 +143,9 @@ private fun AgslFluidCanvas(
         runtimeShader.setFloatUniform("uResolution", size.width, size.height)
         runtimeShader.setFloatUniform("uTime", phase)
         runtimeShader.setFloatUniform("uIntensity", intensity)
+        runtimeShader.setFloatUniform("uBaseColor", baseColor.red, baseColor.green, baseColor.blue)
+        runtimeShader.setFloatUniform("uColorA", colorA.red, colorA.green, colorA.blue)
+        runtimeShader.setFloatUniform("uColorB", colorB.red, colorB.green, colorB.blue)
         drawRect(brush = brush)
     }
 }
@@ -128,34 +154,30 @@ private fun AgslFluidCanvas(
 private fun CanvasFluidFallback(
     phase: Float,
     intensity: Float,
+    baseColor: Color,
+    colorA: Color,
+    colorB: Color,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        drawRect(color = Color(0xFF060608))
+        drawRect(color = baseColor)
 
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
-        val r = maxOf(w, h) * 0.62f
+        val r = maxOf(w, h) * 0.65f
 
         val c1 = Offset(
             x = w * (0.5f + 0.30f * cos(phase * 0.45f)),
-            y = h * (0.32f + 0.22f * sin(phase * 0.38f))
+            y = h * (0.30f + 0.22f * sin(phase * 0.38f))
         )
         val c2 = Offset(
             x = w * (0.5f - 0.32f * sin(phase * 0.33f)),
-            y = h * (0.70f + 0.20f * cos(phase * 0.41f))
-        )
-        val c3 = Offset(
-            x = w * (0.48f + 0.24f * sin(phase * 0.52f)),
-            y = h * (0.50f - 0.25f * cos(phase * 0.29f))
+            y = h * (0.72f + 0.20f * cos(phase * 0.41f))
         )
 
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF2B2C34).copy(alpha = 0.52f * intensity),
-                    Color.Transparent
-                ),
+                colors = listOf(colorA.copy(alpha = 0.68f * intensity), Color.Transparent),
                 center = c1,
                 radius = r
             ),
@@ -164,27 +186,12 @@ private fun CanvasFluidFallback(
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF20222A).copy(alpha = 0.46f * intensity),
-                    Color.Transparent
-                ),
+                colors = listOf(colorB.copy(alpha = 0.60f * intensity), Color.Transparent),
                 center = c2,
-                radius = r * 0.9f
+                radius = r * 0.92f
             ),
-            radius = r * 0.9f,
+            radius = r * 0.92f,
             center = c2
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF32333D).copy(alpha = 0.32f * intensity),
-                    Color.Transparent
-                ),
-                center = c3,
-                radius = r * 0.75f
-            ),
-            radius = r * 0.75f,
-            center = c3
         )
     }
 }
