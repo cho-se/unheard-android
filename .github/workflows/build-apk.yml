@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -74,9 +74,11 @@ jobs:
       - name: Generate Kotlin bindings with UniFFI
         working-directory: rust/unheard-core
         run: |
+          cargo build --lib
           cargo run --bin uniffi-bindgen -- generate \
-            --library ../../app/src/main/jniLibs/arm64-v8a/libunheard_core.so \
+            --library target/debug/libunheard_core.so \
             --config uniffi.toml \
+            --no-format \
             --language kotlin \
             --out-dir ../../app/src/main/java
           test -f ../../app/src/main/java/com/chose/unheard/core/unheard_core.kt

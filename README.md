@@ -66,9 +66,11 @@ cargo ndk \
   build --release
 
 # 3. Generar bindings Kotlin con UniFFI
+cargo build --lib
 cargo run --bin uniffi-bindgen -- generate \
-  --library ../../app/src/main/jniLibs/arm64-v8a/libunheard_core.so \
+  --library target/debug/libunheard_core.so \
   --config uniffi.toml \
+  --no-format \
   --language kotlin \
   --out-dir ../../app/src/main/java
 
