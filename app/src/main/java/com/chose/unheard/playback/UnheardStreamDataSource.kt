@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -28,7 +27,7 @@ class UnheardStreamException(
 @OptIn(UnstableApi::class)
 class UnheardStreamDataSource(
     private val vault: SecureVault,
-) : BaseDataSource(/* isNetwork = */ true) {
+) : DataSource {
 
     class Factory(private val vault: SecureVault) : DataSource.Factory {
         override fun createDataSource(): DataSource = UnheardStreamDataSource(vault)
@@ -39,7 +38,6 @@ class UnheardStreamDataSource(
     private var openedUri: Uri? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
-        super.addTransferListener(transferListener)
         extraTransferListeners.add(transferListener)
         activeDelegate?.addTransferListener(transferListener)
     }
