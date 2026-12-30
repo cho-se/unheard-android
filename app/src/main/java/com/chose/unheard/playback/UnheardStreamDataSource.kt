@@ -66,10 +66,11 @@ class UnheardStreamDataSource(
 
         val cookie = vault.ytmCookies?.takeIf { it.isNotBlank() }
         val excludedClients = mutableListOf<String>()
+        val refreshedOnceClients = HashSet<String>()
         var lastCode = "UNPLAYABLE"
         var lastError: Throwable? = null
 
-        for (attempt in 0 until 4) {
+        for (attempt in 0 until 5) {
             val stream = try {
                 StreamResolverCache.resolveOrGet(
                     videoId = videoId,
@@ -86,15 +87,10 @@ class UnheardStreamDataSource(
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent(stream.userAgent)
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(12_000)
-                .setReadTimeoutMs(15_000)
-
-            if (!cookie.isNullOrBlank() &&
-                (stream.clientUsed == "ANDROID_MUSIC" ||
-                    stream.clientUsed == "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
-            ) {
-                httpFactory.setDefaultRequestProperties(mapOf("Cookie" to cookie))
-            }
+                .setKeepPostFor302Redirects(true)
+                .setConnectTimeoutMs(6_000)
+                .setReadTimeoutMs(10_000)
+                .setDefaultRequestProperties(mapOf("Connection" to "keep-alive"))
 
             val delegate = httpFactory.createDataSource()
             extraTransferListeners.forEach(delegate::addTransferListener)
@@ -114,7 +110,11 @@ class UnheardStreamDataSource(
                 lastCode = "HTTP ${httpErr.responseCode}"
                 lastError = httpErr
                 if (httpErr.responseCode == 403 || httpErr.responseCode == 410) {
-                    excludedClients.add(stream.clientUsed)
+                    // First 403/410 may be an expired cached URL: re-resolve once with the same client,
+                    // and if a freshly resolved URL also fails, rotate to the next fallback client.
+                    if (!refreshedOnceClients.add(stream.clientUsed)) {
+                        excludedClients.add(stream.clientUsed)
+                    }
                     continue
                 } else {
                     break

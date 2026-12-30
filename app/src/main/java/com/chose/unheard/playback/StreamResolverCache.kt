@@ -1,44 +1,54 @@
 package com.chose.unheard.playback
 
 import com.chose.unheard.core.StreamInfo
+import com.chose.unheard.core.clearStreamCache
+import com.chose.unheard.core.invalidateCachedStream
+import com.chose.unheard.core.prefetchStreams
+import com.chose.unheard.core.resolveAudioStream
 import com.chose.unheard.core.resolveAudioStreamExcluding
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Thread-safe in-memory cache of resolved direct audio stream URLs.
- * Supports client-exclusion retries whenever an upstream URL returns HTTP 403.
+ * Bridge to the Rust 4-hour 200-entry in-memory stream URL cache (`0 ms` cache hits)
+ * with lookahead prefetching and client-exclusion retry support.
  */
 object StreamResolverCache {
-
-    private val cache = ConcurrentHashMap<String, StreamInfo>()
 
     fun resolveOrGet(
         videoId: String,
         cookie: String?,
         excludedClients: List<String> = emptyList(),
     ): StreamInfo {
-        val nowUnix = (System.currentTimeMillis() / 1000L).toULong()
-        if (excludedClients.isEmpty()) {
-            val existing = cache[videoId]
-            if (existing != null && existing.expiresAtUnix > nowUnix + 120u) {
-                return existing
-            }
+        val cleanCookie = cookie?.takeIf { it.isNotBlank() }
+        return if (excludedClients.isEmpty()) {
+            resolveAudioStream(videoId = videoId, cookie = cleanCookie)
+        } else {
+            resolveAudioStreamExcluding(
+                videoId = videoId,
+                cookie = cleanCookie,
+                excludedClients = excludedClients
+            )
         }
+    }
 
-        val fresh = resolveAudioStreamExcluding(
-            videoId = videoId,
-            cookie = cookie?.takeIf { it.isNotBlank() },
-            excludedClients = excludedClients
-        )
-        cache[videoId] = fresh
-        return fresh
+    fun prefetch(videoIds: List<String>, cookie: String?) {
+        val distinctIds = videoIds
+            .map { it.trim() }
+            .filter { it.length == 11 }
+            .distinct()
+        if (distinctIds.isEmpty()) return
+        runCatching {
+            prefetchStreams(
+                videoIds = distinctIds,
+                cookie = cookie?.takeIf { it.isNotBlank() }
+            )
+        }
     }
 
     fun invalidate(videoId: String) {
-        cache.remove(videoId)
+        runCatching { invalidateCachedStream(videoId) }
     }
 
     fun clearAll() {
-        cache.clear()
+        runCatching { clearStreamCache() }
     }
 }

@@ -1,13 +1,23 @@
 package com.chose.unheard.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -79,6 +89,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.R
@@ -152,13 +163,6 @@ fun MainShellScreen(
     var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
     val playerSheetProgress = remember { Animatable(if (isPlayerExpanded) 1f else 0f) }
 
-    // Subtle GPU fade when switching main bottom tabs
-    val tabFade = remember { Animatable(1f) }
-    LaunchedEffect(activeTab) {
-        tabFade.snapTo(0.76f)
-        tabFade.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
-    }
-
     fun expandPlayer() {
         isPlayerExpanded = true
         scope.launch {
@@ -219,7 +223,6 @@ fun MainShellScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .graphicsLayer { alpha = tabFade.value }
             ) {
                 if (showingBrowseOverlay) {
                     BrowseDetailsContent(
@@ -234,53 +237,134 @@ fun MainShellScreen(
                         bottomContentPadding = 8.dp
                     )
                 } else {
-                    when (activeTab) {
-                        MainTab.HOME -> HomeTabContent(
-                            homeState = homeState,
-                            prefs = prefs,
-                            recentTracks = recentTracks,
-                            activeTrackId = playbackState.currentTrack?.videoId,
-                            favoriteIds = favoriteIds,
-                            onRefresh = { viewModel.loadHomeFeed(force = true) },
-                            onOpenProfileSettings = { activeTab = MainTab.SETTINGS },
-                            onPlayTrack = { track, ctx -> viewModel.playSingleTrackWithRadio(track, ctx) },
-                            onOpenCollection = { viewModel.openBrowseCollection(it) },
-                            onToggleFavorite = { viewModel.toggleFavorite(it) },
-                        )
+                    val activeStyle = prefs.themeStyle
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = {
+                            val movingRight = targetState.index > initialState.index
+                            val enterDir = if (movingRight) 1 else -1
+                            val exitDir = -enterDir
 
-                        MainTab.SEARCH -> SearchTabContent(
-                            searchState = searchState,
-                            activeTrackId = playbackState.currentTrack?.videoId,
-                            favoriteIds = favoriteIds,
-                            onQueryChange = { viewModel.onSearchQueryChange(it) },
-                            onSubmitSearch = { q, f -> viewModel.submitSearch(q, f) },
-                            onPlayTrack = { track -> viewModel.playSingleTrackWithRadio(track) },
-                            onOpenCollection = { viewModel.openBrowseCollection(it) },
-                            onToggleFavorite = { viewModel.toggleFavorite(it) },
-                        )
+                            val (enter, exit) = when (activeStyle) {
+                                AppThemeStyle.EXPRESIVO -> {
+                                    val offsetSpring = spring(
+                                        dampingRatio = 0.82f,
+                                        stiffness = 420f,
+                                        visibilityThreshold = IntOffset.VisibilityThreshold
+                                    )
+                                    val scaleSpring = spring<Float>(
+                                        dampingRatio = 0.82f,
+                                        stiffness = 420f
+                                    )
+                                    val e = slideInHorizontally(animationSpec = offsetSpring) { fullW ->
+                                        (fullW * 0.18f * enterDir).toInt()
+                                    } + fadeIn(
+                                        animationSpec = tween(190, easing = FastOutSlowInEasing)
+                                    ) + scaleIn(
+                                        initialScale = 0.97f,
+                                        animationSpec = scaleSpring
+                                    )
+                                    val x = slideOutHorizontally(animationSpec = offsetSpring) { fullW ->
+                                        (fullW * 0.12f * exitDir).toInt()
+                                    } + fadeOut(
+                                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                    )
+                                    e to x
+                                }
 
-                        MainTab.LIBRARY -> LibraryTabContent(
-                            viewModel = viewModel,
-                            prefs = prefs,
-                            libraryState = libraryState,
-                            favoriteTracks = favoriteTracks,
-                            favoriteIds = favoriteIds,
-                            activeTrackId = playbackState.currentTrack?.videoId,
-                            onPlayAllFavorites = { shuffle ->
-                                viewModel.playCollectionTracks(favoriteTracks, shuffle)
-                            },
-                            onPlayTrack = { track, list ->
-                                viewModel.playSingleTrackWithRadio(track, list)
-                            },
-                            onOpenCollection = { viewModel.openBrowseCollection(it) },
-                            onToggleFavorite = { viewModel.toggleFavorite(it) },
-                        )
+                                AppThemeStyle.SIMPLE -> {
+                                    val slideSpec = tween<IntOffset>(
+                                        durationMillis = 220,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                    val e = slideInHorizontally(animationSpec = slideSpec) { fullW ->
+                                        (fullW * 0.18f * enterDir).toInt()
+                                    } + fadeIn(
+                                        animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                    )
+                                    val x = slideOutHorizontally(animationSpec = slideSpec) { fullW ->
+                                        (fullW * 0.12f * exitDir).toInt()
+                                    } + fadeOut(
+                                        animationSpec = tween(160, easing = FastOutSlowInEasing)
+                                    )
+                                    e to x
+                                }
 
-                        MainTab.SETTINGS -> SettingsTabContent(
-                            viewModel = viewModel,
-                            prefs = prefs,
-                            onRestartOnboarding = onRestartOnboarding
-                        )
+                                AppThemeStyle.BRUTALISTA -> {
+                                    val slideSpec = tween<IntOffset>(
+                                        durationMillis = 150,
+                                        easing = LinearOutSlowInEasing
+                                    )
+                                    val e = slideInHorizontally(animationSpec = slideSpec) { fullW ->
+                                        (fullW * 0.11f * enterDir).toInt()
+                                    } + fadeIn(
+                                        animationSpec = tween(150, easing = LinearOutSlowInEasing)
+                                    )
+                                    val x = slideOutHorizontally(animationSpec = slideSpec) { fullW ->
+                                        (fullW * 0.08f * exitDir).toInt()
+                                    } + fadeOut(
+                                        animationSpec = tween(110, easing = LinearOutSlowInEasing)
+                                    )
+                                    e to x
+                                }
+                            }
+
+                            (enter togetherWith exit).using(SizeTransform(clip = true))
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        label = "directional_main_tab_transition"
+                    ) { targetTab ->
+                        when (targetTab) {
+                            MainTab.HOME -> HomeTabContent(
+                                homeState = homeState,
+                                prefs = prefs,
+                                recentTracks = recentTracks,
+                                activeTrackId = playbackState.currentTrack?.videoId,
+                                favoriteIds = favoriteIds,
+                                onRefresh = { viewModel.loadHomeFeed(force = true) },
+                                onOpenProfileSettings = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeTab = MainTab.SETTINGS
+                                },
+                                onPlayTrack = { track, ctx -> viewModel.playSingleTrackWithRadio(track, ctx) },
+                                onOpenCollection = { viewModel.openBrowseCollection(it) },
+                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            )
+
+                            MainTab.SEARCH -> SearchTabContent(
+                                searchState = searchState,
+                                activeTrackId = playbackState.currentTrack?.videoId,
+                                favoriteIds = favoriteIds,
+                                onQueryChange = { viewModel.onSearchQueryChange(it) },
+                                onSubmitSearch = { q, f -> viewModel.submitSearch(q, f) },
+                                onPlayTrack = { track -> viewModel.playSingleTrackWithRadio(track) },
+                                onOpenCollection = { viewModel.openBrowseCollection(it) },
+                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            )
+
+                            MainTab.LIBRARY -> LibraryTabContent(
+                                viewModel = viewModel,
+                                prefs = prefs,
+                                libraryState = libraryState,
+                                favoriteTracks = favoriteTracks,
+                                favoriteIds = favoriteIds,
+                                activeTrackId = playbackState.currentTrack?.videoId,
+                                onPlayAllFavorites = { shuffle ->
+                                    viewModel.playCollectionTracks(favoriteTracks, shuffle)
+                                },
+                                onPlayTrack = { track, list ->
+                                    viewModel.playSingleTrackWithRadio(track, list)
+                                },
+                                onOpenCollection = { viewModel.openBrowseCollection(it) },
+                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            )
+
+                            MainTab.SETTINGS -> SettingsTabContent(
+                                viewModel = viewModel,
+                                prefs = prefs,
+                                onRestartOnboarding = onRestartOnboarding
+                            )
+                        }
                     }
                 }
             }
@@ -1432,16 +1516,6 @@ private fun ThemedBottomNavBar(
         Color.Black
     }
 
-    val animatedIndex by animateFloatAsState(
-        targetValue = activeTab.index.toFloat(),
-        animationSpec = when (tokens.style) {
-            AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.76f, stiffness = 420f)
-            AppThemeStyle.SIMPLE -> tween(180, easing = FastOutSlowInEasing)
-            AppThemeStyle.BRUTALISTA -> tween(75, easing = LinearOutSlowInEasing)
-        },
-        label = "nav_sliding_indicator"
-    )
-
     // Outer background extends down behind Android 14's gesture pill;
     // navigationBarsPadding() is applied EXCLUSIVELY inside the inner container!
     Column(
@@ -1461,7 +1535,15 @@ private fun ThemedBottomNavBar(
                 .padding(horizontal = 8.dp, vertical = 7.dp)
         ) {
             val slotWidth = maxWidth / items.size
-            val slotWidthPx = with(density) { slotWidth.toPx() }
+            val indicatorOffsetDp by animateDpAsState(
+                targetValue = slotWidth * activeTab.index,
+                animationSpec = when (tokens.style) {
+                    AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.80f, stiffness = 420f)
+                    AppThemeStyle.SIMPLE -> tween(220, easing = FastOutSlowInEasing)
+                    AppThemeStyle.BRUTALISTA -> tween(150, easing = LinearOutSlowInEasing)
+                },
+                label = "nav_sliding_indicator_dp"
+            )
             val indicatorShape = RoundedCornerShape(if (isBrutal) 0.dp else 999.dp)
 
             // Smooth GPU-translated active indicator behind tab items
@@ -1471,29 +1553,40 @@ private fun ThemedBottomNavBar(
                         .width(slotWidth)
                         .height(44.dp)
                         .graphicsLayer {
-                            translationX = animatedIndex * slotWidthPx
+                            translationX = with(density) { indicatorOffsetDp.toPx() }
                         }
                         .padding(horizontal = 4.dp)
                         .clip(indicatorShape)
                         .background(
-                            if (isBrutal) Color.White else Color(0xFF2B2B32),
+                            if (isBrutal) Color.White else Color(0xFF2B2B33),
                             indicatorShape
+                        )
+                        .then(
+                            if (isBrutal) {
+                                Modifier
+                            } else {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.09f),
+                                    shape = indicatorShape
+                                )
+                            }
                         )
                 )
             } else {
-                // Minimal sliding top accent bar in Simple theme
+                // Crisp minimal sliding top accent bar in Simple theme
                 Box(
                     contentAlignment = Alignment.TopCenter,
                     modifier = Modifier
                         .width(slotWidth)
-                        .height(2.dp)
+                        .height(2.5.dp)
                         .graphicsLayer {
-                            translationX = animatedIndex * slotWidthPx
+                            translationX = with(density) { indicatorOffsetDp.toPx() }
                         }
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(24.dp)
+                            .width(28.dp)
                             .fillMaxHeight()
                             .background(Color.White, RoundedCornerShape(99.dp))
                     )
@@ -1507,6 +1600,20 @@ private fun ThemedBottomNavBar(
                 items.forEach { (tab, label) ->
                     val selected = tab == activeTab
                     val itemInteraction = remember { MutableInteractionSource() }
+                    val iconScale by animateFloatAsState(
+                        targetValue = when {
+                            !selected -> 1f
+                            tokens.style == AppThemeStyle.EXPRESIVO -> 1.14f
+                            tokens.style == AppThemeStyle.SIMPLE -> 1.08f
+                            else -> 1.06f
+                        },
+                        animationSpec = when (tokens.style) {
+                            AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.65f, stiffness = 460f)
+                            AppThemeStyle.SIMPLE -> tween(200, easing = FastOutSlowInEasing)
+                            AppThemeStyle.BRUTALISTA -> tween(130, easing = LinearOutSlowInEasing)
+                        },
+                        label = "nav_icon_micro_scale"
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -1519,14 +1626,21 @@ private fun ThemedBottomNavBar(
                                 indication = null
                             ) { onSelectTab(tab) }
                     ) {
-                        NavTabGlyph(
-                            tab = tab,
-                            color = when {
-                                selected && isBrutal -> Color.Black
-                                selected -> Color.White
-                                else -> tokens.textMuted
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
                             }
-                        )
+                        ) {
+                            NavTabGlyph(
+                                tab = tab,
+                                color = when {
+                                    selected && isBrutal -> Color.Black
+                                    selected -> Color.White
+                                    else -> tokens.textMuted
+                                }
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = tokens.formatHeading(label),

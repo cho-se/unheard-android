@@ -3,17 +3,22 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::auth::UNHEARD_API_BASE;
-use crate::{build_http_client, CoreError};
+use crate::{shared_http_client, CoreError};
 
 const YTM_BASE: &str = "https://music.youtube.com/youtubei/v1";
 const YT_BASE: &str = "https://www.youtube.com/youtubei/v1";
 const YTM_ORIGIN: &str = "https://music.youtube.com";
+const YT_ORIGIN: &str = "https://www.youtube.com";
 const WEB_REMIX_VERSION: &str = "1.20250312.01.00";
 const WEB_REMIX_UA: &str =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+const STREAM_CACHE_TTL_SECS: u64 = 4 * 3600; // 4 hours RAM TTL
+const STREAM_CACHE_MAX_ENTRIES: usize = 200;
 
 static DURATION_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$").unwrap());
@@ -21,6 +26,8 @@ static EXPIRE_PARAM_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"[?&]expire=(\d{9,12})").unwrap());
 static GOOGLE_THUMB_SIZE_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"=w\d+-h\d+[^/]*$").unwrap());
+static SW_VISITOR_DATA_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#""(Cgt[A-Za-z0-9_\-%]{12,})""#).unwrap());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct Thumbnail {
@@ -153,37 +160,159 @@ fn sha1_hex(input: &str) -> String {
     digest.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-/// Computes YouTube Music's SAPISIDHASH authorization header locally from the user's encrypted cookie.
-pub fn compute_sapisidhash_header(cookie_str: &str, timestamp: u64) -> Option<String> {
+/// Computes YouTube's SAPISIDHASH authorization header locally for a specific origin
+/// (`https://music.youtube.com` for WEB_REMIX, `https://www.youtube.com` for TVHTML5).
+pub fn compute_sapisidhash_header_for_origin(
+    cookie_str: &str,
+    timestamp: u64,
+    origin: &str,
+) -> Option<String> {
     let sapisid = extract_cookie_value(cookie_str, "SAPISID")
         .or_else(|| extract_cookie_value(cookie_str, "__Secure-3PAPISID"))
         .or_else(|| extract_cookie_value(cookie_str, "__Secure-1PAPISID"))?;
 
-    let main_hash = sha1_hex(&format!("{} {} {}", timestamp, sapisid, YTM_ORIGIN));
+    let main_hash = sha1_hex(&format!("{} {} {}", timestamp, sapisid, origin));
     let mut parts = vec![format!("SAPISIDHASH {}_{}", timestamp, main_hash)];
 
     if let Some(p1) = extract_cookie_value(cookie_str, "__Secure-1PAPISID") {
-        let h1 = sha1_hex(&format!("{} {} {}", timestamp, p1, YTM_ORIGIN));
+        let h1 = sha1_hex(&format!("{} {} {}", timestamp, p1, origin));
         parts.push(format!("SAPISID1PHASH {}_{}", timestamp, h1));
     }
     if let Some(p3) = extract_cookie_value(cookie_str, "__Secure-3PAPISID") {
-        let h3 = sha1_hex(&format!("{} {} {}", timestamp, p3, YTM_ORIGIN));
+        let h3 = sha1_hex(&format!("{} {} {}", timestamp, p3, origin));
         parts.push(format!("SAPISID3PHASH {}_{}", timestamp, h3));
     }
 
     Some(parts.join(" "))
 }
 
+/// Computes YouTube Music's SAPISIDHASH authorization header locally from the user's encrypted cookie.
+pub fn compute_sapisidhash_header(cookie_str: &str, timestamp: u64) -> Option<String> {
+    compute_sapisidhash_header_for_origin(cookie_str, timestamp, YTM_ORIGIN)
+}
+
+// ============================================================================
+// Persistent In-Memory visitorData Cache
+// ============================================================================
+
+static CACHED_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn visitor_data_slot() -> &'static RwLock<Option<String>> {
+    CACHED_VISITOR_DATA.get_or_init(|| RwLock::new(None))
+}
+
+fn read_cached_visitor_data() -> Option<String> {
+    visitor_data_slot().read().ok().and_then(|g| g.clone())
+}
+
+fn store_visitor_data(visitor_data: &str) {
+    let trimmed = visitor_data.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = visitor_data_slot().write() {
+        *guard = Some(trimmed.to_string());
+    }
+}
+
+fn extract_and_cache_visitor_data(json_val: &Value) -> Option<String> {
+    if let Some(vd) = json_val
+        .pointer("/responseContext/visitorData")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        store_visitor_data(vd);
+        return Some(vd.to_string());
+    }
+    None
+}
+
+/// Returns cached `visitorData` (captured from `FEmusic_home` / browse responses),
+/// or fetches one once via `/youtubei/v1/visitor_id` (with `sw.js_data` fallback).
+fn get_or_fetch_visitor_data(client: &reqwest::blocking::Client) -> Option<String> {
+    if let Some(existing) = read_cached_visitor_data() {
+        return Some(existing);
+    }
+
+    // Primary: lightweight /youtubei/v1/visitor_id call
+    let visitor_url = format!("{}/visitor_id?prettyPrint=false", YT_BASE);
+    let visitor_body = json!({
+        "context": {
+            "client": {
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32,
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+
+    if let Ok(resp) = client
+        .post(&visitor_url)
+        .header(
+            "User-Agent",
+            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        )
+        .header("X-YouTube-Client-Name", "28")
+        .header("X-YouTube-Client-Version", "1.60.19")
+        .header("Content-Type", "application/json")
+        .json(&visitor_body)
+        .send()
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<Value>() {
+                if let Some(vd) = extract_and_cache_visitor_data(&val) {
+                    return Some(vd);
+                }
+            }
+        }
+    }
+
+    // Secondary fallback: YouTube sw.js_data bootstrap payload
+    if let Ok(resp) = client
+        .get("https://www.youtube.com/sw.js_data")
+        .header("User-Agent", WEB_REMIX_UA)
+        .send()
+    {
+        if resp.status().is_success() {
+            if let Ok(text) = resp.text() {
+                if let Some(vd) = SW_VISITOR_DATA_RE
+                    .captures(&text)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str().to_string())
+                {
+                    store_visitor_data(&vd);
+                    return Some(vd);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn web_remix_context(lang: &str) -> Value {
     let hl = if lang.trim().is_empty() { "es" } else { lang.trim() };
+    let mut client_obj = json!({
+        "clientName": "WEB_REMIX",
+        "clientVersion": WEB_REMIX_VERSION,
+        "hl": hl,
+        "gl": "US",
+        "platform": "MOBILE"
+    });
+    if let Some(vd) = read_cached_visitor_data() {
+        if let Some(map) = client_obj.as_object_mut() {
+            map.insert("visitorData".to_string(), Value::String(vd));
+        }
+    }
     json!({
-        "client": {
-            "clientName": "WEB_REMIX",
-            "clientVersion": WEB_REMIX_VERSION,
-            "hl": hl,
-            "gl": "US",
-            "platform": "MOBILE"
-        },
+        "client": client_obj,
         "user": {
             "lockedSafetyMode": false
         }
@@ -196,11 +325,12 @@ fn post_ytm_json(
     body: &Value,
     cookie: Option<&str>,
 ) -> Result<Value, CoreError> {
-    let client = build_http_client(15)?;
+    let client = shared_http_client()?;
     let url = format!("{}/{}?prettyPrint=false", base_url.trim_end_matches('/'), endpoint);
 
     let mut req = client
         .post(&url)
+        .timeout(Duration::from_secs(12))
         .header("User-Agent", WEB_REMIX_UA)
         .header("Origin", YTM_ORIGIN)
         .header("Referer", "https://music.youtube.com/")
@@ -209,6 +339,7 @@ fn post_ytm_json(
         .header("X-Youtube-Client-Version", WEB_REMIX_VERSION)
         .header("Content-Type", "application/json");
 
+    let mut visitor_header_sent = false;
     if let Some(raw_cookie) = cookie.map(str::trim).filter(|c| !c.is_empty()) {
         req = req
             .header("Cookie", raw_cookie)
@@ -216,8 +347,16 @@ fn post_ytm_json(
         if let Some(auth) = compute_sapisidhash_header(raw_cookie, unix_now()) {
             req = req.header("Authorization", auth);
         }
-        if let Some(visitor) = extract_cookie_value(raw_cookie, "VISITOR_INFO1_LIVE") {
+        if let Some(visitor) = read_cached_visitor_data()
+            .or_else(|| extract_cookie_value(raw_cookie, "VISITOR_INFO1_LIVE"))
+        {
             req = req.header("X-Goog-Visitor-Id", visitor);
+            visitor_header_sent = true;
+        }
+    }
+    if !visitor_header_sent {
+        if let Some(vd) = read_cached_visitor_data() {
+            req = req.header("X-Goog-Visitor-Id", vd);
         }
     }
 
@@ -242,9 +381,12 @@ fn post_ytm_json(
         });
     }
 
-    serde_json::from_str(&text).map_err(|e| CoreError::Parse {
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| CoreError::Parse {
         reason: format!("Invalid InnerTube JSON: {}", e),
-    })
+    })?;
+    // Capture visitorData from FEmusic_home / browse / search / next responses automatically
+    let _ = extract_and_cache_visitor_data(&parsed);
+    Ok(parsed)
 }
 
 // ============================================================================
@@ -1207,8 +1349,111 @@ pub fn get_up_next(video_id: String, cookie: Option<String>) -> Result<Vec<Track
 }
 
 // ============================================================================
-// 5. Multi-Client Direct Audio Stream Resolver
+// 5. Multi-Client Direct Audio Stream Resolver + 4h RAM Cache + Lookahead
 // ============================================================================
+
+#[derive(Debug, Clone)]
+struct CachedStreamEntry {
+    stream: StreamInfo,
+    cached_at_unix: u64,
+}
+
+#[derive(Default)]
+struct StreamRamCache {
+    entries: HashMap<String, CachedStreamEntry>,
+    order: VecDeque<String>,
+}
+
+impl StreamRamCache {
+    fn get_valid(&mut self, video_id: &str, now_unix: u64) -> Option<StreamInfo> {
+        let valid = match self.entries.get(video_id) {
+            Some(entry) => {
+                let within_ttl = now_unix < entry.cached_at_unix.saturating_add(STREAM_CACHE_TTL_SECS);
+                let not_expired = entry.stream.expires_at_unix > now_unix.saturating_add(120);
+                if within_ttl && not_expired {
+                    Some(entry.stream.clone())
+                } else {
+                    None
+                }
+            }
+            None => return None,
+        };
+
+        if valid.is_none() {
+            self.remove(video_id);
+        }
+        valid
+    }
+
+    fn insert(&mut self, video_id: String, stream: StreamInfo, now_unix: u64) {
+        if self.entries.contains_key(&video_id) {
+            self.order.retain(|k| k != &video_id);
+        } else if self.entries.len() >= STREAM_CACHE_MAX_ENTRIES {
+            while self.entries.len() >= STREAM_CACHE_MAX_ENTRIES {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.order.push_back(video_id.clone());
+        self.entries.insert(
+            video_id,
+            CachedStreamEntry {
+                stream,
+                cached_at_unix: now_unix,
+            },
+        );
+    }
+
+    fn remove(&mut self, video_id: &str) {
+        if self.entries.remove(video_id).is_some() {
+            self.order.retain(|k| k != video_id);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+static STREAM_RAM_CACHE: OnceLock<Mutex<StreamRamCache>> = OnceLock::new();
+
+fn stream_cache_lock() -> &'static Mutex<StreamRamCache> {
+    STREAM_RAM_CACHE.get_or_init(|| Mutex::new(StreamRamCache::default()))
+}
+
+fn get_cached_stream(video_id: &str) -> Option<StreamInfo> {
+    let now = unix_now();
+    stream_cache_lock()
+        .lock()
+        .ok()
+        .and_then(|mut c| c.get_valid(video_id, now))
+}
+
+fn put_cached_stream(video_id: &str, stream: &StreamInfo) {
+    let now = unix_now();
+    if let Ok(mut c) = stream_cache_lock().lock() {
+        c.insert(video_id.to_string(), stream.clone(), now);
+    }
+}
+
+#[uniffi::export]
+pub fn invalidate_cached_stream(video_id: String) {
+    let trimmed = video_id.trim();
+    if let Ok(mut c) = stream_cache_lock().lock() {
+        c.remove(trimmed);
+    }
+}
+
+#[uniffi::export]
+pub fn clear_stream_cache() {
+    if let Ok(mut c) = stream_cache_lock().lock() {
+        c.clear();
+    }
+}
 
 struct PlayerClientProfile {
     name: &'static str,
@@ -1216,12 +1461,19 @@ struct PlayerClientProfile {
     client_id_header: &'static str,
     client_version: &'static str,
     user_agent: &'static str,
+    requires_cookie: bool,
     send_cookie: bool,
     origin_header: Option<&'static str>,
+    referer_header: Option<&'static str>,
     context_json: Value,
 }
 
-fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
+/// Ordered InnerTube player fallback chain:
+/// 1. `ANDROID_VR` (NO cookies, NO Authorization — fastest direct opus/m4a URLs)
+/// 2. `IOS` 20.10.4 (NO cookies, NO Authorization — clean mobile fallback)
+/// 3. `TVHTML5` 7.20250312.16.00 & `TVHTML5_SIMPLY_EMBEDDED_PLAYER` (WITH user's Google cookies +
+///    `SAPISIDHASH` computed for `https://www.youtube.com` + `X-Goog-AuthUser: 0` when logged in)
+fn player_client_profiles() -> Vec<PlayerClientProfile> {
     vec![
         PlayerClientProfile {
             name: "ANDROID_VR",
@@ -1229,17 +1481,19 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             client_id_header: "28",
             client_version: "1.60.19",
             user_agent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            requires_cookie: false,
             send_cookie: false,
             origin_header: None,
+            referer_header: None,
             context_json: json!({
                 "client": {
                     "clientName": "ANDROID_VR",
                     "clientVersion": "1.60.19",
                     "deviceMake": "Oculus",
                     "deviceModel": "Quest 3",
-                    "androidSdkVersion": 32,
                     "osName": "Android",
                     "osVersion": "12L",
+                    "androidSdkVersion": 32,
                     "hl": "en",
                     "gl": "US"
                 }
@@ -1249,38 +1503,39 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             name: "IOS",
             endpoint_base: YT_BASE,
             client_id_header: "5",
-            client_version: "20.03.02",
-            user_agent: "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)",
+            client_version: "20.10.4",
+            user_agent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            requires_cookie: false,
             send_cookie: false,
             origin_header: None,
+            referer_header: None,
             context_json: json!({
                 "client": {
                     "clientName": "IOS",
-                    "clientVersion": "20.03.02",
+                    "clientVersion": "20.10.4",
                     "deviceMake": "Apple",
                     "deviceModel": "iPhone16,2",
                     "osName": "iPhone",
-                    "osVersion": "18.2.1.22C161",
+                    "osVersion": "18.3.2.22D82",
                     "hl": "en",
                     "gl": "US"
                 }
             }),
         },
         PlayerClientProfile {
-            name: "ANDROID_MUSIC",
-            endpoint_base: YTM_BASE,
-            client_id_header: "21",
-            client_version: "7.27.52",
-            user_agent: "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14; en_US; Pixel 8 Build/UQ1A.240205.004) gzip",
+            name: "TVHTML5",
+            endpoint_base: YT_BASE,
+            client_id_header: "7",
+            client_version: "7.20250312.16.00",
+            user_agent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            requires_cookie: true,
             send_cookie: true,
-            origin_header: Some(YTM_ORIGIN),
+            origin_header: Some(YT_ORIGIN),
+            referer_header: Some("https://www.youtube.com/tv"),
             context_json: json!({
                 "client": {
-                    "clientName": "ANDROID_MUSIC",
-                    "clientVersion": "7.27.52",
-                    "androidSdkVersion": 34,
-                    "osName": "Android",
-                    "osVersion": "14",
+                    "clientName": "TVHTML5",
+                    "clientVersion": "7.20250312.16.00",
                     "hl": "en",
                     "gl": "US"
                 }
@@ -1292,8 +1547,10 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             client_id_header: "85",
             client_version: "2.0",
             user_agent: "Mozilla/5.0 (PlayStation; PlayStation 5/6.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+            requires_cookie: true,
             send_cookie: true,
-            origin_header: Some("https://www.youtube.com"),
+            origin_header: Some(YT_ORIGIN),
+            referer_header: Some("https://www.youtube.com/"),
             context_json: json!({
                 "client": {
                     "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -1307,6 +1564,16 @@ fn mobile_player_profiles() -> Vec<PlayerClientProfile> {
             }),
         },
     ]
+}
+
+fn inject_visitor_data_into_context(base_context: &Value, visitor_data: Option<&str>) -> Value {
+    let mut ctx = base_context.clone();
+    if let Some(vd) = visitor_data.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(client_map) = ctx.get_mut("client").and_then(Value::as_object_mut) {
+            client_map.insert("visitorData".to_string(), Value::String(vd.to_string()));
+        }
+    }
+    ctx
 }
 
 fn extract_expire_unix(url: &str) -> u64 {
@@ -1325,6 +1592,11 @@ fn extract_playability_summary(player_json: &Value) -> String {
     let reason = player_json
         .pointer("/playabilityStatus/reason")
         .and_then(Value::as_str)
+        .or_else(|| {
+            player_json
+                .pointer("/playabilityStatus/messages/0")
+                .and_then(Value::as_str)
+        })
         .unwrap_or("")
         .trim();
     if reason.is_empty() {
@@ -1360,20 +1632,27 @@ pub fn select_best_audio_stream_from_player_json(
 
     let mut best_score: i64 = -1;
     let mut best_stream: Option<StreamInfo> = None;
+    let mut saw_ciphered_audio = false;
 
     for fmt in adaptive {
         let raw_mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
         let clean_mime = raw_mime.split(';').next().unwrap_or(raw_mime).trim();
-        // Explicitly filter to direct playable audio/mp4 (m4a) or audio/webm (opus)
+        // Explicitly filter to playable audio/webm (opus) or audio/mp4 (m4a)
         if clean_mime != "audio/mp4" && clean_mime != "audio/webm" {
             continue;
         }
-        // Only direct URLs (skip ciphered signatureCipher formats)
+
         let stream_url = match fmt.get("url").and_then(Value::as_str) {
             Some(u) if !u.trim().is_empty() => u.trim().to_string(),
-            _ => continue,
+            _ => {
+                if fmt.get("signatureCipher").is_some() || fmt.get("cipher").is_some() {
+                    saw_ciphered_audio = true;
+                }
+                continue;
+            }
         };
 
+        let itag = fmt.get("itag").and_then(Value::as_u64).unwrap_or(0);
         let bitrate_bps = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(128_000);
         let sample_rate_hz = fmt
             .get("audioSampleRate")
@@ -1398,13 +1677,22 @@ pub fn select_best_audio_stream_from_player_json(
             .and_then(Value::as_bool)
             .map(|d| !d)
             .unwrap_or(false);
+
+        // Prioritize audio/webm opus (itag 251 / 250) and audio/mp4 m4a (itag 140)
+        let itag_bonus: i64 = match itag {
+            251 => 45_000,
+            250 => 32_000,
+            140 => 28_000,
+            249 => 20_000,
+            _ => 0,
+        };
         let codec_bonus: i64 = match codec {
             AudioCodec::Opus => 25_000,
             AudioCodec::Aac => 18_000,
             AudioCodec::Unknown => 0,
         };
-        let drc_penalty: i64 = if is_drc { -40_000 } else { 0 };
-        let score = (bitrate_bps as i64) + codec_bonus + drc_penalty;
+        let drc_penalty: i64 = if is_drc { -50_000 } else { 0 };
+        let score = (bitrate_bps as i64) + itag_bonus + codec_bonus + drc_penalty;
 
         if score > best_score {
             best_score = score;
@@ -1425,51 +1713,12 @@ pub fn select_best_audio_stream_from_player_json(
         }
     }
 
-    best_stream.ok_or_else(|| "CIPHERED_OR_EMPTY_AUDIO_FORMATS".to_string())
-}
-
-#[derive(Debug, Deserialize)]
-struct WorkerAudioFallback {
-    url: Option<String>,
-    #[serde(rename = "mimeType")]
-    mime_type: Option<String>,
-}
-
-fn resolve_via_unheard_worker(
-    client: &reqwest::blocking::Client,
-    video_id: &str,
-) -> Option<StreamInfo> {
-    let url = format!("{}/api/audio/{}", UNHEARD_API_BASE, video_id);
-    let resp = client.get(url).send().ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let parsed: WorkerAudioFallback = resp.json().ok()?;
-    let stream_url = parsed.url.filter(|u| !u.trim().is_empty())?;
-    let raw_mime = parsed
-        .mime_type
-        .unwrap_or_else(|| "audio/webm".to_string());
-    let clean_mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim().to_string();
-    let codec = if clean_mime.contains("webm") || raw_mime.contains("opus") {
-        AudioCodec::Opus
-    } else if clean_mime.contains("mp4") {
-        AudioCodec::Aac
-    } else {
-        AudioCodec::Unknown
-    };
-    Some(StreamInfo {
-        video_id: video_id.to_string(),
-        expires_at_unix: extract_expire_unix(&stream_url),
-        url: stream_url,
-        user_agent: WEB_REMIX_UA.to_string(),
-        mime_type: clean_mime,
-        codec,
-        bitrate: 128_000,
-        sample_rate_hz: 48_000,
-        content_length: None,
-        loudness_db: None,
-        client_used: "UNHEARD_EDGE".to_string(),
-        playability_status: "OK".to_string(),
+    best_stream.ok_or_else(|| {
+        if saw_ciphered_audio {
+            "SIGNATURE_CIPHER_ONLY: client returned only signatureCipher/n-param formats".to_string()
+        } else {
+            "EMPTY_AUDIO_FORMATS: no audio/webm or audio/mp4 formats in streamingData".to_string()
+        }
     })
 }
 
@@ -1486,26 +1735,34 @@ pub fn resolve_audio_stream_excluding(
         });
     }
 
-    let client = build_http_client(14)?;
-    let mut last_playability = String::from("UNPLAYABLE");
+    // 0 ms RAM cache fast-path when no client exclusions are requested
+    if excluded_clients.is_empty() {
+        if let Some(cached) = get_cached_stream(vid) {
+            return Ok(cached);
+        }
+    }
 
-    for profile in mobile_player_profiles() {
+    let client = shared_http_client()?;
+    let visitor_data = get_or_fetch_visitor_data(client);
+    let clean_cookie = cookie.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let mut diagnostics: Vec<String> = Vec::new();
+
+    for profile in player_client_profiles() {
         if excluded_clients
             .iter()
             .any(|ex| ex.eq_ignore_ascii_case(profile.name))
         {
             continue;
         }
-
-        // Skip ANDROID_MUSIC when user has no cookie (saves a guaranteed LOGIN_REQUIRED roundtrip)
-        let clean_cookie = cookie.as_deref().map(str::trim).filter(|c| !c.is_empty());
-        if profile.name == "ANDROID_MUSIC" && clean_cookie.is_none() {
+        if profile.requires_cookie && clean_cookie.is_none() {
             continue;
         }
 
         let url = format!("{}/player?prettyPrint=false", profile.endpoint_base);
+        let context_with_visitor =
+            inject_visitor_data_into_context(&profile.context_json, visitor_data.as_deref());
         let body = json!({
-            "context": profile.context_json,
+            "context": context_with_visitor,
             "videoId": vid,
             "contentCheckOk": true,
             "racyCheckOk": true
@@ -1514,73 +1771,79 @@ pub fn resolve_audio_stream_excluding(
         let mut req = client
             .post(&url)
             .header("User-Agent", profile.user_agent)
-            .header("X-Youtube-Client-Name", profile.client_id_header)
-            .header("X-Youtube-Client-Version", profile.client_version)
+            .header("X-YouTube-Client-Name", profile.client_id_header)
+            .header("X-YouTube-Client-Version", profile.client_version)
             .header("Content-Type", "application/json");
 
-        if let Some(orig) = profile.origin_header {
-            req = req
-                .header("Origin", orig)
-                .header("Referer", format!("{}/", orig));
+        if let Some(ref vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd.as_str());
         }
 
+        if let Some(orig) = profile.origin_header {
+            req = req.header("Origin", orig).header("X-Origin", orig);
+        }
+        if let Some(referer) = profile.referer_header {
+            req = req.header("Referer", referer);
+        }
+
+        // CRITICAL: ANDROID_VR and IOS have send_cookie = false so web cookies/Authorization
+        // are NEVER mixed with mobile clients. TVHTML5 only sends cookies + SAPISIDHASH for YT_ORIGIN.
         if profile.send_cookie {
             if let Some(raw_cookie) = clean_cookie {
                 req = req
                     .header("Cookie", raw_cookie)
                     .header("X-Goog-AuthUser", "0");
-                if profile.origin_header == Some(YTM_ORIGIN) {
-                    req = req.header("X-Origin", YTM_ORIGIN);
-                    if let Some(auth) = compute_sapisidhash_header(raw_cookie, unix_now()) {
-                        req = req.header("Authorization", auth);
-                    }
+                let hash_origin = profile.origin_header.unwrap_or(YT_ORIGIN);
+                if let Some(auth) =
+                    compute_sapisidhash_header_for_origin(raw_cookie, unix_now(), hash_origin)
+                {
+                    req = req.header("Authorization", auth);
                 }
             }
         }
 
         match req.json(&body).send() {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(player_json) = resp.json::<Value>() {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>() {
+                Ok(player_json) => {
+                    // Refresh visitorData if response provided a newer one (only on cookie-less calls)
+                    if !profile.send_cookie {
+                        let _ = extract_and_cache_visitor_data(&player_json);
+                    }
                     match select_best_audio_stream_from_player_json(
                         vid,
                         &player_json,
                         profile.user_agent,
                         profile.name,
                     ) {
-                        Ok(stream) => return Ok(stream),
+                        Ok(stream) => {
+                            put_cached_stream(vid, &stream);
+                            return Ok(stream);
+                        }
                         Err(playability) => {
-                            if last_playability == "UNPLAYABLE" || !playability.contains("UNKNOWN") {
-                                last_playability = format!("[{}] {}", profile.name, playability);
-                            }
+                            diagnostics.push(format!("[{}] {}", profile.name, playability));
                         }
                     }
                 }
-            }
+                Err(parse_err) => {
+                    diagnostics.push(format!("[{}] JSON_PARSE_ERROR: {}", profile.name, parse_err));
+                }
+            },
             Ok(resp) => {
-                if last_playability == "UNPLAYABLE" {
-                    last_playability = format!("[{}] HTTP {}", profile.name, resp.status().as_u16());
-                }
+                diagnostics.push(format!("[{}] HTTP {}", profile.name, resp.status().as_u16()));
             }
-            Err(e) => {
-                if last_playability == "UNPLAYABLE" {
-                    last_playability = format!("NETWORK: {}", e);
-                }
+            Err(net_err) => {
+                diagnostics.push(format!("[{}] NETWORK: {}", profile.name, net_err));
             }
         }
     }
 
-    if !excluded_clients
-        .iter()
-        .any(|ex| ex.eq_ignore_ascii_case("UNHEARD_EDGE"))
-    {
-        if let Some(fallback_stream) = resolve_via_unheard_worker(&client, vid) {
-            return Ok(fallback_stream);
-        }
-    }
+    let summary = if diagnostics.is_empty() {
+        "UNPLAYABLE: all InnerTube clients excluded or unavailable".to_string()
+    } else {
+        diagnostics.join(" | ")
+    };
 
-    Err(CoreError::NotFound {
-        reason: last_playability,
-    })
+    Err(CoreError::NotFound { reason: summary })
 }
 
 #[uniffi::export]
@@ -1591,20 +1854,113 @@ pub fn resolve_audio_stream(
     resolve_audio_stream_excluding(video_id, cookie, Vec::new())
 }
 
+/// Pre-resolves up to 6 upcoming/visible track stream URLs in parallel over the persistent
+/// HTTP/2 connection pool and stores them in the 4-hour RAM cache for 0 ms instant playback.
+#[uniffi::export]
+pub fn prefetch_streams(video_ids: Vec<String>, cookie: Option<String>) {
+    let mut pending: Vec<String> = Vec::new();
+    for raw in video_ids {
+        let vid = raw.trim();
+        if vid.len() != 11 {
+            continue;
+        }
+        if pending.iter().any(|p| p == vid) {
+            continue;
+        }
+        if get_cached_stream(vid).is_some() {
+            continue;
+        }
+        pending.push(vid.to_string());
+        if pending.len() >= 6 {
+            break;
+        }
+    }
+
+    if pending.is_empty() {
+        return;
+    }
+
+    // Resolve in small parallel chunks (max 3 concurrent requests over shared HTTP/2 pool)
+    let cookie_ref = cookie.as_deref();
+    for chunk in pending.chunks(3) {
+        std::thread::scope(|s| {
+            for vid in chunk {
+                let vid_owned = vid.clone();
+                let cookie_owned = cookie_ref.map(str::to_string);
+                s.spawn(move || {
+                    let _ = resolve_audio_stream_excluding(vid_owned, cookie_owned, Vec::new());
+                });
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn computes_deterministic_sapisidhash() {
+    fn computes_deterministic_sapisidhash_for_ytm_and_yt_origins() {
         let cookie = "VISITOR_INFO1_LIVE=xyz; SAPISID=AbCdEf123456/7890; __Secure-3PAPISID=Sec3PVal";
-        let header = compute_sapisidhash_header(cookie, 1_700_000_000).unwrap();
-        assert!(header.starts_with("SAPISIDHASH 1700000000_"));
-        assert!(header.contains("SAPISID3PHASH 1700000000_"));
-        // Verify deterministic SHA-1 length (40 hex chars)
-        let first_token = header.split_whitespace().nth(1).unwrap();
+        let ytm_header = compute_sapisidhash_header(cookie, 1_700_000_000).unwrap();
+        let yt_header =
+            compute_sapisidhash_header_for_origin(cookie, 1_700_000_000, YT_ORIGIN).unwrap();
+        assert!(ytm_header.starts_with("SAPISIDHASH 1700000000_"));
+        assert!(ytm_header.contains("SAPISID3PHASH 1700000000_"));
+        assert_ne!(ytm_header, yt_header, "Origin must participate in SAPISIDHASH");
+        let first_token = ytm_header.split_whitespace().nth(1).unwrap();
         let hash_part = first_token.split('_').nth(1).unwrap();
         assert_eq!(hash_part.len(), 40);
+    }
+
+    #[test]
+    fn ram_stream_cache_serves_hits_evicts_at_200_and_invalidates() {
+        let mut cache = StreamRamCache::default();
+        let now = 1_800_000_000;
+        for i in 0..205u32 {
+            let vid = format!("vid{:08}", i);
+            let s = StreamInfo {
+                video_id: vid.clone(),
+                url: format!("https://rr1.googlevideo.com/videoplayback?id={}", i),
+                user_agent: "TestUA".to_string(),
+                mime_type: "audio/webm".to_string(),
+                codec: AudioCodec::Opus,
+                bitrate: 160_000,
+                sample_rate_hz: 48_000,
+                content_length: Some(1024),
+                expires_at_unix: now + 20_000,
+                loudness_db: None,
+                client_used: "ANDROID_VR".to_string(),
+                playability_status: "OK".to_string(),
+            };
+            cache.insert(vid, s, now);
+        }
+        assert_eq!(cache.entries.len(), STREAM_CACHE_MAX_ENTRIES);
+        assert!(cache.get_valid("vid00000000", now).is_none(), "Oldest entry beyond 200 evicted");
+        assert!(cache.get_valid("vid00000204", now).is_some(), "Newest entry cached");
+        assert!(
+            cache.get_valid("vid00000204", now + STREAM_CACHE_TTL_SECS + 1).is_none(),
+            "Entry expired after 4h TTL"
+        );
+
+        let vid = "abc12345678".to_string();
+        let s = StreamInfo {
+            video_id: vid.clone(),
+            url: "https://rr1.googlevideo.com/videoplayback".to_string(),
+            user_agent: "TestUA".to_string(),
+            mime_type: "audio/webm".to_string(),
+            codec: AudioCodec::Opus,
+            bitrate: 160_000,
+            sample_rate_hz: 48_000,
+            content_length: None,
+            expires_at_unix: now + 20_000,
+            loudness_db: None,
+            client_used: "ANDROID_VR".to_string(),
+            playability_status: "OK".to_string(),
+        };
+        cache.insert(vid.clone(), s, now);
+        cache.remove(&vid);
+        assert!(cache.get_valid(&vid, now).is_none());
     }
 
     #[test]
@@ -1644,7 +2000,7 @@ mod tests {
             "TestAgent/1.0",
             "ANDROID_VR",
         )
-        .expect("should pick opus stream");
+        .expect("should pick opus itag 251 stream");
 
         assert_eq!(stream.codec, AudioCodec::Opus);
         assert_eq!(stream.mime_type, "audio/webm");
@@ -1657,37 +2013,81 @@ mod tests {
     }
 
     #[test]
-    fn live_resolves_public_video_and_verifies_http_206_audio_bytes() {
-        // Integration diagnostic against a real public YouTube Music track ("7wtfhZwyrcc").
-        // Note: GitHub Actions runs on Microsoft Azure datacenter IPs where YouTube blocks
-        // unauthenticated requests with LOGIN_REQUIRED ("Sign in to confirm you're not a bot").
-        let is_ci_datacenter = std::env::var("GITHUB_ACTIONS").is_ok();
-        let resolved = match resolve_audio_stream("7wtfhZwyrcc".to_string(), None) {
-            Ok(s) => s,
-            Err(CoreError::Network { .. }) => return,
-            Err(CoreError::NotFound { ref reason }) if is_ci_datacenter => {
-                eprintln!("Skipping live googlevideo probe on CI datacenter IP: {}", reason);
-                return;
+    fn reports_explicit_signature_cipher_diagnostic() {
+        let cipher_payload = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 251,
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "signatureCipher": "s=abcdef&sp=sig&url=https%3A%2F%2Frr1.googlevideo.com"
+                    }
+                ]
             }
-            Err(other) => panic!("Live resolve_audio_stream failed: {:?}", other),
-        };
+        });
+        let err = select_best_audio_stream_from_player_json(
+            "dQw4w9WgXcQ",
+            &cipher_payload,
+            "UA",
+            "TVHTML5",
+        )
+        .unwrap_err();
+        assert!(err.contains("SIGNATURE_CIPHER_ONLY"));
+    }
 
-        assert!(!resolved.url.is_empty());
+    #[test]
+    #[ignore = "Live network test against YouTube InnerTube & googlevideo.com (run locally with --ignored)"]
+    fn live_resolves_public_video_and_verifies_http_206_audio_bytes() {
+        clear_stream_cache();
+        // Verify BOTH with user web cookies present (ensuring mobile clients never leak cookies
+        // and trigger LOGIN_REQUIRED) and without cookies, plus 0ms RAM cache hit.
+        let simulated_web_cookie = Some(
+            "VISITOR_INFO1_LIVE=xyz123; SAPISID=FakeSapisid/12345; __Secure-3PAPISID=Fake3P/67890"
+                .to_string(),
+        );
+
+        let t0 = std::time::Instant::now();
+        let resolved = resolve_audio_stream("7wtfhZwyrcc".to_string(), simulated_web_cookie.clone())
+            .expect("Live resolve_audio_stream must succeed without LOGIN_REQUIRED");
+        let cold_ms = t0.elapsed().as_millis();
+
+        let t_cache = std::time::Instant::now();
+        let cached = resolve_audio_stream("7wtfhZwyrcc".to_string(), simulated_web_cookie)
+            .expect("RAM cache hit must succeed");
+        let warm_us = t_cache.elapsed().as_micros();
+
+        println!(
+            "[LIVE STREAM] client_used={} mime={} bitrate={} cold={}ms cache_hit={}us visitorData={:?}",
+            resolved.client_used,
+            resolved.mime_type,
+            resolved.bitrate,
+            cold_ms,
+            warm_us,
+            read_cached_visitor_data()
+        );
+
+        assert_eq!(resolved.url, cached.url);
+        assert!(warm_us < 2_000, "RAM cache hit should be ~0ms, got {}us", warm_us);
         assert!(resolved.mime_type == "audio/webm" || resolved.mime_type == "audio/mp4");
-        assert!(resolved.bitrate > 0);
-        assert!(!resolved.client_used.is_empty());
         assert_eq!(resolved.playability_status, "OK");
 
-        // Probe the exact googlevideo URL with Range + exact matching User-Agent
-        let http = build_http_client(12).unwrap();
+        // Verify Range: bytes=0-1023 directly against googlevideo.com using returned user_agent
+        let http = shared_http_client().unwrap();
         let probe = http
             .get(&resolved.url)
             .header("User-Agent", &resolved.user_agent)
-            .header("Range", "bytes=0-2047")
+            .header("Range", "bytes=0-1023")
             .send()
-            .expect("stream byte-range probe should succeed");
+            .expect("googlevideo Range probe should succeed");
 
         let code = probe.status().as_u16();
+        println!(
+            "[LIVE GOOGLEVIDEO PROBE] client_used={} HTTP {} content_type={:?}",
+            resolved.client_used,
+            code,
+            probe.headers().get("content-type")
+        );
         assert!(
             code == 200 || code == 206,
             "Expected HTTP 200/206 from googlevideo using client {}, got HTTP {}",
@@ -1695,7 +2095,28 @@ mod tests {
             code
         );
         let bytes = probe.bytes().expect("read audio probe bytes");
-        assert!(bytes.len() >= 1024, "Expected >=1024 audio bytes, got {}", bytes.len());
+        assert_eq!(bytes.len(), 1024, "Expected 1024 bytes from Range 0-1023");
+
+        // Also test a major-label track (e.g. Rick Astley / The Weeknd) via IOS or ANDROID_VR
+        let resolved2 = resolve_audio_stream("4NRXx6U8ABQ".to_string(), None)
+            .expect("Major-label track should also resolve cleanly");
+        let probe2 = http
+            .get(&resolved2.url)
+            .header("User-Agent", &resolved2.user_agent)
+            .header("Range", "bytes=0-1023")
+            .send()
+            .expect("major-label googlevideo Range probe should succeed");
+        let code2 = probe2.status().as_u16();
+        println!(
+            "[LIVE MAJOR-LABEL PROBE] track=4NRXx6U8ABQ client_used={} mime={} bitrate={} HTTP {}",
+            resolved2.client_used, resolved2.mime_type, resolved2.bitrate, code2
+        );
+        assert!(
+            code2 == 200 || code2 == 206,
+            "Expected HTTP 200/206 on major-label track using {}, got HTTP {}",
+            resolved2.client_used,
+            code2
+        );
     }
 
     #[test]

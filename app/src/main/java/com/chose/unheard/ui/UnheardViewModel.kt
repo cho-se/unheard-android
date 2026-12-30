@@ -271,6 +271,15 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
                             hasError = feed.sections.isEmpty()
                         )
                     }
+                    // Pre-resolve top 3 tracks from Recently Played + top 3 from Quick Picks
+                    val recentIds = recentTracks.value.take(3).map { it.videoId }
+                    val quickPickIds = feed.sections
+                        .firstOrNull { it.tracks.isNotEmpty() }
+                        ?.tracks
+                        ?.take(3)
+                        ?.map { it.videoId }
+                        .orEmpty()
+                    StreamResolverCache.prefetch(recentIds + quickPickIds, cookie)
                 }
                 .onFailure {
                     _homeState.update { it.copy(isLoading = false, hasError = true) }

@@ -20,6 +20,12 @@ import com.chose.unheard.MainActivity
 import com.chose.unheard.data.SecureVault
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 class UnheardPlaybackService : MediaSessionService() {
@@ -27,6 +33,8 @@ class UnheardPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private var retriedVideoId: String? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lookaheadJob: Job? = null
 
     companion object {
         const val UNHEARD_SCHEME = "unheard"
@@ -40,13 +48,13 @@ class UnheardPlaybackService : MediaSessionService() {
         super.onCreate()
         val vault = SecureVault(applicationContext)
 
-        // Moderate buffer profile tuned for 3–4 GB RAM devices (Moto G04s / Unisoc T606)
+        // Sub-500ms instant start profile (Metrolist / Aeri style) tuned for Moto G04s RAM
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 12_000,
+                /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 30_000,
-                /* bufferForPlaybackMs = */ 1_200,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                /* bufferForPlaybackMs = */ 400,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -66,7 +74,27 @@ class UnheardPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        // Mid-stream link expiry recovery: re-resolve fresh URL once if googlevideo returns HTTP 403 mid-song
+        fun scheduleQueueLookahead() {
+            val total = player.mediaItemCount
+            val currIdx = player.currentMediaItemIndex
+            if (currIdx < 0 || total <= 1) return
+            val upcomingIds = buildList {
+                for (offset in 1..2) {
+                    val idx = currIdx + offset
+                    if (idx in 0 until total) {
+                        val id = player.getMediaItemAt(idx).mediaId.trim()
+                        if (id.length == 11) add(id)
+                    }
+                }
+            }
+            if (upcomingIds.isEmpty()) return
+            lookaheadJob?.cancel()
+            lookaheadJob = serviceScope.launch {
+                StreamResolverCache.prefetch(upcomingIds, vault.ytmCookies)
+            }
+        }
+
+        // Mid-stream link expiry recovery (HTTP 403/410) + automatic lookahead prefetch
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val currentId = player.currentMediaItem?.mediaId ?: return
@@ -83,9 +111,14 @@ class UnheardPlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                scheduleQueueLookahead()
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     retriedVideoId = null
+                    scheduleQueueLookahead()
                 }
             }
         })
@@ -142,6 +175,8 @@ class UnheardPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        lookaheadJob?.cancel()
+        serviceScope.cancel()
         mediaSession?.run {
             player.release()
             release()

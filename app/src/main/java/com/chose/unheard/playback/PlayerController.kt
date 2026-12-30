@@ -58,12 +58,14 @@ class PlayerController(
     private val scope: CoroutineScope,
 ) {
     private val appContext = context.applicationContext
+    private val vault = com.chose.unheard.data.SecureVault(appContext)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var isConnecting: Boolean = false
     private var pendingCommand: ((MediaController) -> Unit)? = null
     private var pendingRadioAppend: Pair<String, List<Track>>? = null
     private var tickerJob: Job? = null
+    private var prefetchJob: Job? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -266,6 +268,15 @@ class PlayerController(
             syncFullSnapshot(mc)
         }
 
+        // Lookahead prefetch for the next 2 tracks in the queue on Dispatchers.IO
+        val nextTwoIds = tracks.drop(safeIdx + 1).take(2).map { it.videoId }
+        if (nextTwoIds.isNotEmpty()) {
+            prefetchJob?.cancel()
+            prefetchJob = scope.launch(Dispatchers.IO) {
+                StreamResolverCache.prefetch(nextTwoIds, vault.ytmCookies)
+            }
+        }
+
         val mc = controller
         if (mc != null) {
             action(mc)
@@ -290,13 +301,18 @@ class PlayerController(
             }
             add(currentVideoId)
         }
-        val fresh = radioTracks
+        val freshTracks = radioTracks
             .filter { it.videoId.length == 11 && it.videoId !in existingIds }
             .take(25)
-            .map(::trackToMediaItem)
+        val fresh = freshTracks.map(::trackToMediaItem)
         if (fresh.isNotEmpty()) {
             mc.addMediaItems(fresh)
             syncFullSnapshot(mc)
+            val upcomingTwo = freshTracks.take(2).map { it.videoId }
+            prefetchJob?.cancel()
+            prefetchJob = scope.launch(Dispatchers.IO) {
+                StreamResolverCache.prefetch(upcomingTwo, vault.ytmCookies)
+            }
         }
     }
 
@@ -381,6 +397,7 @@ class PlayerController(
 
     fun release() {
         tickerJob?.cancel()
+        prefetchJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
         isConnecting = false
