@@ -94,7 +94,7 @@ android {
 }
 
 composeCompiler {
-    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+    stabilityConfigurationFile = layout.projectDirectory.file("compose_stability.conf")
 }
 
 dependencies {
