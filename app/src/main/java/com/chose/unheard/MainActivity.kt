@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.chose.unheard.playback.WebViewStreamFallback
 import com.chose.unheard.ui.UnheardViewModel
 import com.chose.unheard.ui.screens.LoginScreen
 import com.chose.unheard.ui.screens.MainShellScreen
@@ -53,6 +54,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             UnheardAppRoot(viewModel = viewModel)
         }
+        WebViewStreamFallback.attachHostActivity(this)
+    }
+
+    override fun onDestroy() {
+        WebViewStreamFallback.detachHostActivity(this)
+        super.onDestroy()
     }
 }
 
