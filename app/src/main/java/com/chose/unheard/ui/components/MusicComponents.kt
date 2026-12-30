@@ -419,7 +419,7 @@ fun CollectionCardItem(
 
     val thumbUrl = item.thumbnails
         .sortedBy { it.width }
-        .firstOrNull { it.width >= 260 }?.url
+        .firstOrNull { it.width >= 260u }?.url
         ?: item.thumbnails.maxByOrNull { it.width }?.url
         ?: item.thumbnails.lastOrNull()?.url.orEmpty()
 

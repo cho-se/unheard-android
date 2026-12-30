@@ -682,29 +682,36 @@ private fun PlayerPaneSegmentedBar(
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
     val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
-    val containerShape = RoundedCornerShape(
-        if (isBrutal) 0.dp else if (tokens.style == AppThemeStyle.EXPRESIVO) 999.dp else 12.dp
+    val outerShape = RoundedCornerShape(tokens.buttonRadius)
+
+    val tabs = listOf(
+        FullPlayerPane.COVER to strings.playerTabCover,
+        FullPlayerPane.LYRICS to strings.playerTabLyrics,
+        FullPlayerPane.QUEUE to strings.playerTabQueue,
     )
 
     Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(containerShape)
-            .background(Color(0xFF18181D), containerShape)
-            .border(BorderStroke(1.dp, tokens.borderSubtle), containerShape)
+            .clip(outerShape)
+            .background(
+                if (tokens.style == AppThemeStyle.EXPRESIVO) Color(0xFF1F1F25) else Color(0xFF0B0B0E),
+                outerShape
+            )
+            .border(
+                BorderStroke(if (isBrutal) 2.dp else 1.dp, if (isBrutal) Color.White else tokens.borderSubtle),
+                outerShape
+            )
             .padding(3.dp)
     ) {
-        listOf(
-            FullPlayerPane.COVER to strings.playerCoverTab,
-            FullPlayerPane.LYRICS to strings.playerLyricsTab,
-            FullPlayerPane.QUEUE to strings.playerQueueTab,
-        ).forEach { (pane, label) ->
+        tabs.forEach { (pane, label) ->
             val selected = pane == activePane
             Box(
                 modifier = Modifier
-                    .clip(containerShape)
-                    .background(if (selected) Color.White else Color.Transparent, containerShape)
+                    .clip(outerShape)
+                    .background(if (selected) Color.White else Color.Transparent, outerShape)
                     .clickable { onSelectPane(pane) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = tokens.formatHeading(label),
