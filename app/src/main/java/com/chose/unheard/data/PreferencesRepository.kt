@@ -1,6 +1,7 @@
 package com.chose.unheard.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -57,6 +58,7 @@ enum class AppLanguage(val code: String, val badge: String, val nativeName: Stri
     }
 }
 
+@Immutable
 data class UserPreferencesState(
     val isLoaded: Boolean = false,
     val onboardingCompleted: Boolean = false,

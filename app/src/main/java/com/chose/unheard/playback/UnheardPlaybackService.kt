@@ -33,7 +33,7 @@ class UnheardPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
-    private var retriedVideoId: String? = null
+    private val retryCountsByTrack = HashMap<String, Int>()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lookaheadJob: Job? = null
 
@@ -103,20 +103,38 @@ class UnheardPlaybackService : MediaSessionService() {
             }
         }
 
-        // Mid-stream link expiry recovery (HTTP 403/410) + automatic lookahead prefetch
+        // Automatic silent recovery on HTTP 403/410 (up to 3 silent retries per track, preserving exact ms)
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                val currentId = player.currentMediaItem?.mediaId ?: return
-                val isHttpExpiry = error.cause is HttpDataSource.InvalidResponseCodeException ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                val currentId = player.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+                val isRecoverableHttp = isRecoverableHttpExpiry(error)
+                val attemptsSoFar = retryCountsByTrack[currentId] ?: 0
 
-                if (isHttpExpiry && retriedVideoId != currentId) {
-                    retriedVideoId = currentId
-                    StreamResolverCache.invalidate(currentId)
+                if (isRecoverableHttp && attemptsSoFar < 3) {
+                    retryCountsByTrack[currentId] = attemptsSoFar + 1
                     val resumePos = player.currentPosition.coerceAtLeast(0L)
-                    player.seekTo(player.currentMediaItemIndex, resumePos)
-                    player.prepare()
-                    player.play()
+                    val targetIdx = player.currentMediaItemIndex.coerceAtLeast(0)
+                    serviceScope.launch {
+                        // Pre-warm replacement stream (excluding previous client on retry >= 2) before re-preparing
+                        val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
+                        runCatching {
+                            StreamResolverCache.refresh(
+                                videoId = currentId,
+                                failedClient = if (attemptsSoFar >= 1) "VISIONOS" else null,
+                                excludeFailedClient = attemptsSoFar >= 1,
+                                cookie = cookie
+                            )
+                        }.onFailure {
+                            StreamResolverCache.invalidate(currentId)
+                        }
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            if (exoPlayer === player && player.currentMediaItem?.mediaId == currentId) {
+                                player.seekTo(targetIdx, resumePos)
+                                player.prepare()
+                                player.play()
+                            }
+                        }
+                    }
                 }
             }
 
@@ -126,7 +144,7 @@ class UnheardPlaybackService : MediaSessionService() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
-                    retriedVideoId = null
+                    player.currentMediaItem?.mediaId?.let(retryCountsByTrack::remove)
                     scheduleQueueLookahead()
                 }
             }
@@ -171,6 +189,20 @@ class UnheardPlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivityPi)
             .setCallback(sessionCallback)
             .build()
+    }
+
+    private fun isRecoverableHttpExpiry(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return true
+        var cursor: Throwable? = error
+        while (cursor != null) {
+            if (cursor is HttpDataSource.InvalidResponseCodeException) {
+                return cursor.responseCode == 403 || cursor.responseCode == 410 || cursor.responseCode == 503
+            }
+            val msg = (cursor.message ?: "").uppercase()
+            if (msg.contains("403") || msg.contains("410")) return true
+            cursor = cursor.cause
+        }
+        return false
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =

@@ -5,6 +5,7 @@ import com.chose.unheard.core.cacheExternalStream
 import com.chose.unheard.core.clearStreamCache
 import com.chose.unheard.core.invalidateCachedStream
 import com.chose.unheard.core.prefetchStreams
+import com.chose.unheard.core.refreshAudioStream
 import com.chose.unheard.core.resolveAudioStream
 import com.chose.unheard.core.resolveAudioStreamExcluding
 
@@ -29,6 +30,20 @@ object StreamResolverCache {
                 excludedClients = excludedClients
             )
         }
+    }
+
+    fun refresh(
+        videoId: String,
+        failedClient: String?,
+        excludeFailedClient: Boolean,
+        cookie: String?,
+    ): StreamInfo {
+        return refreshAudioStream(
+            videoId = videoId,
+            failedClient = failedClient?.takeIf { it.isNotBlank() },
+            excludeFailedClient = excludeFailedClient,
+            cookie = cookie?.takeIf { it.isNotBlank() }
+        )
     }
 
     fun cacheExternal(stream: StreamInfo) {

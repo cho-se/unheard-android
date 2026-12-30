@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +61,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.chose.unheard.core.BrowseDetails
 import com.chose.unheard.core.MediaCollectionItem
 import com.chose.unheard.core.MediaItemKind
@@ -75,6 +79,54 @@ fun formatMillisToClock(ms: Long): String {
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return "%d:%02d".format(mins, secs)
+}
+
+fun artworkMemoryKey(url: String, sizePx: Int): String = "$url@$sizePx"
+
+/**
+ * Decodes album/track artwork at the exact pixel dimensions of the target container (`Precision.INEXACT`)
+ * instead of full source resolution, eliminating bitmap decode spikes and GC jank on low-RAM SoCs (Unisoc T606).
+ */
+@Composable
+fun SizedArtworkImage(
+    url: String,
+    targetSize: Dp,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    placeholderKey: String? = null,
+    crossfadeMs: Int = 180,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val sizePx = remember(targetSize, density) {
+        with(density) { targetSize.roundToPx().coerceAtLeast(64) }
+    }
+    val request = remember(context, url, sizePx, placeholderKey, crossfadeMs) {
+        val key = artworkMemoryKey(url, sizePx)
+        ImageRequest.Builder(context)
+            .data(url.takeIf { it.isNotBlank() })
+            .size(sizePx, sizePx)
+            .precision(Precision.INEXACT)
+            .memoryCacheKey(key)
+            .apply {
+                if (!placeholderKey.isNullOrBlank()) {
+                    placeholderMemoryCacheKey(placeholderKey)
+                }
+                if (crossfadeMs > 0 && placeholderKey.isNullOrBlank()) {
+                    crossfade(crossfadeMs)
+                } else {
+                    crossfade(false)
+                }
+            }
+            .build()
+    }
+
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+    )
 }
 
 /**
@@ -147,10 +199,10 @@ fun QuickPickCompactRow(
                     if (isBrutal) mod.border(BorderStroke(1.5.dp, Color.White), thumbShape) else mod
                 }
         ) {
-            AsyncImage(
-                model = track.bestThumbnailUrl(highRes = false),
+            SizedArtworkImage(
+                url = track.bestThumbnailUrl(highRes = false),
+                targetSize = 52.dp,
                 contentDescription = track.title,
-                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -265,10 +317,10 @@ fun TrackRowItem(
                     if (isBrutal) mod.border(BorderStroke(1.6.dp, Color.White), thumbShape) else mod
                 }
         ) {
-            AsyncImage(
-                model = track.bestThumbnailUrl(highRes = false),
+            SizedArtworkImage(
+                url = track.bestThumbnailUrl(highRes = false),
+                targetSize = 50.dp,
                 contentDescription = track.title,
-                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -365,7 +417,10 @@ fun CollectionCardItem(
         else -> RoundedCornerShape(12.dp)
     }
 
-    val thumbUrl = item.thumbnails.maxByOrNull { it.width }?.url
+    val thumbUrl = item.thumbnails
+        .sortedBy { it.width }
+        .firstOrNull { it.width >= 260 }?.url
+        ?: item.thumbnails.maxByOrNull { it.width }?.url
         ?: item.thumbnails.lastOrNull()?.url.orEmpty()
 
     val cardWidth = 142.dp
@@ -399,10 +454,10 @@ fun CollectionCardItem(
                         artShape
                     )
             ) {
-                AsyncImage(
-                    model = thumbUrl,
+                SizedArtworkImage(
+                    url = thumbUrl,
+                    targetSize = cardWidth,
                     contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -702,10 +757,10 @@ fun BrowseDetailsContent(
                                 artShape
                             )
                     ) {
-                        AsyncImage(
-                            model = coverUrl,
+                        SizedArtworkImage(
+                            url = coverUrl,
+                            targetSize = 108.dp,
                             contentDescription = data.title,
-                            contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

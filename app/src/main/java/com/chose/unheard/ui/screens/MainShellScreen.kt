@@ -120,6 +120,7 @@ import com.chose.unheard.ui.components.brutalistHardShadow
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.themedInteractivePress
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private enum class MainTab(val index: Int) {
     HOME(0),
@@ -129,9 +130,9 @@ private enum class MainTab(val index: Int) {
 }
 
 private fun sheetSettleSpec(style: AppThemeStyle): AnimationSpec<Float> = when (style) {
-    AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.78f, stiffness = 360f)
-    AppThemeStyle.SIMPLE -> tween(durationMillis = 200, easing = FastOutSlowInEasing)
-    AppThemeStyle.BRUTALISTA -> tween(durationMillis = 90, easing = LinearOutSlowInEasing)
+    AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.78f, stiffness = 380f)
+    AppThemeStyle.SIMPLE -> spring(dampingRatio = 1.0f, stiffness = 580f)
+    AppThemeStyle.BRUTALISTA -> spring(dampingRatio = 1.0f, stiffness = 1200f)
 }
 
 @Composable
@@ -161,9 +162,12 @@ fun MainShellScreen(
 
     var activeTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
+    var isDraggingSheet by remember { mutableStateOf(false) }
     val playerSheetProgress = remember { Animatable(if (isPlayerExpanded) 1f else 0f) }
+    val flingVelocityThresholdPx = with(density) { 420.dp.toPx() }
 
     fun expandPlayer() {
+        isDraggingSheet = false
         isPlayerExpanded = true
         scope.launch {
             playerSheetProgress.animateTo(1f, sheetSettleSpec(prefs.themeStyle))
@@ -171,6 +175,7 @@ fun MainShellScreen(
     }
 
     fun collapsePlayer() {
+        isDraggingSheet = false
         isPlayerExpanded = false
         scope.launch {
             playerSheetProgress.animateTo(0f, sheetSettleSpec(prefs.themeStyle))
@@ -178,20 +183,29 @@ fun MainShellScreen(
     }
 
     fun dragPlayerBy(deltaYpx: Float) {
+        isDraggingSheet = true
         scope.launch {
             val next = (playerSheetProgress.value - (deltaYpx / screenHeightPx)).coerceIn(0f, 1f)
             playerSheetProgress.snapTo(next)
         }
     }
 
-    fun settleDraggedPlayer(fromExpanded: Boolean) {
+    fun settleDraggedPlayer(fromExpanded: Boolean, velocityPxPerSec: Float) {
+        isDraggingSheet = false
         val curr = playerSheetProgress.value
-        val shouldExpand = if (fromExpanded) curr > 0.78f else curr > 0.16f
+        val upwardVelocityPx = -velocityPxPerSec
+        val shouldExpand = when {
+            abs(upwardVelocityPx) >= flingVelocityThresholdPx -> upwardVelocityPx > 0f
+            fromExpanded -> curr > 0.74f
+            else -> curr > 0.18f
+        }
         isPlayerExpanded = shouldExpand
+        val progressVelocity = (upwardVelocityPx / screenHeightPx).coerceIn(-8f, 8f)
         scope.launch {
             playerSheetProgress.animateTo(
                 targetValue = if (shouldExpand) 1f else 0f,
-                animationSpec = sheetSettleSpec(prefs.themeStyle)
+                animationSpec = sheetSettleSpec(prefs.themeStyle),
+                initialVelocity = progressVelocity
             )
         }
     }
@@ -388,10 +402,11 @@ fun MainShellScreen(
             if (currentTrack != null) {
                 PersistentMiniPlayerBar(
                     playbackState = playbackState,
+                    sheetProgressProvider = { playerSheetProgress.value },
                     isFavorite = currentTrack.videoId in favoriteIds,
                     onTapExpand = ::expandPlayer,
                     onInteractiveDragDeltaPx = ::dragPlayerBy,
-                    onInteractiveDragEnd = { settleDraggedPlayer(fromExpanded = false) },
+                    onInteractiveDragEnd = { velY -> settleDraggedPlayer(fromExpanded = false, velocityPxPerSec = velY) },
                     onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
                     onSkipNext = { viewModel.playerController.skipNext() },
                     onToggleFavorite = { viewModel.toggleFavorite(it) }
@@ -414,13 +429,14 @@ fun MainShellScreen(
         FullScreenPlayerOverlay(
             sheetProgressProvider = { playerSheetProgress.value },
             isExpanded = isPlayerExpanded && playbackState.currentTrack != null,
+            isDraggingSheet = isDraggingSheet,
             shaderEnabled = prefs.shaderEnabled,
             playbackState = playbackState,
             lyricsState = lyricsState,
             favoriteIds = favoriteIds,
             onCollapse = ::collapsePlayer,
             onInteractiveDragDeltaPx = ::dragPlayerBy,
-            onInteractiveDragEnd = { settleDraggedPlayer(fromExpanded = true) },
+            onInteractiveDragEnd = { velY -> settleDraggedPlayer(fromExpanded = true, velocityPxPerSec = velY) },
             onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
             onSeekToMs = { viewModel.playerController.seekTo(it) },
             onSkipNext = { viewModel.playerController.skipNext() },

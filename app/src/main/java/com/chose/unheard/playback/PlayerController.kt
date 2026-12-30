@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -29,7 +30,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.net.UnknownHostException
+import kotlin.math.abs
 
+@Immutable
 data class PlaybackUiState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
@@ -43,15 +46,18 @@ data class PlaybackUiState(
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val errorMessage: String? = null,
 ) {
-    fun interpolatedPositionSec(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Double {
+    fun interpolatedPositionMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
         val liveMs = if (isPlaying && !isBuffering) {
             (positionMs + (nowElapsedMs - positionAnchorElapsedMs).coerceAtLeast(0L))
                 .coerceAtMost(if (durationMs > 0L) durationMs else Long.MAX_VALUE)
         } else {
             positionMs
         }
-        return (liveMs.coerceAtLeast(0L)).toDouble() / 1000.0
+        return liveMs.coerceAtLeast(0L)
     }
+
+    fun interpolatedPositionSec(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Double =
+        interpolatedPositionMs(nowElapsedMs).toDouble() / 1000.0
 }
 
 class PlayerController(
@@ -192,19 +198,34 @@ class PlayerController(
         _state.update { it.copy(errorMessage = null) }
     }
 
+    /**
+     * Drift-only clock supervisor: avoids mutating `PlaybackUiState` every 450ms (which previously
+     * recomposed `MainShellScreen` and the entire player tree twice per second!).
+     * Leaf seek bars & lyrics interpolate locally from `(positionMs, positionAnchorElapsedMs)`, and
+     * `_state` only updates if duration resolves late or audio hardware clock drifts by >650ms.
+     */
     private fun updateProgressTicker(playing: Boolean) {
         tickerJob?.cancel()
         if (!playing) return
         tickerJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
-                delay(450L)
+                delay(1_800L)
                 val mc = controller ?: break
-                _state.update { prev ->
-                    prev.copy(
-                        positionMs = mc.currentPosition.coerceAtLeast(0L),
-                        positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
-                        durationMs = mc.duration.takeIf { it > 0L } ?: prev.durationMs,
-                    )
+                val actualPos = mc.currentPosition.coerceAtLeast(0L)
+                val actualDur = mc.duration.takeIf { it > 0L }
+                val snap = _state.value
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val predictedPos = snap.interpolatedPositionMs(nowElapsed)
+                val durChanged = actualDur != null && actualDur != snap.durationMs
+                val drifted = abs(actualPos - predictedPos) > 650L
+                if (durChanged || drifted) {
+                    _state.update { prev ->
+                        prev.copy(
+                            positionMs = actualPos,
+                            positionAnchorElapsedMs = nowElapsed,
+                            durationMs = actualDur ?: prev.durationMs,
+                        )
+                    }
                 }
             }
         }

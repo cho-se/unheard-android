@@ -51,13 +51,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.Immutable
 
+@Immutable
 data class HomeUiState(
     val isLoading: Boolean = false,
     val sections: List<HomeSection> = emptyList(),
     val hasError: Boolean = false,
 )
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val filter: SearchFilter = SearchFilter.ALL,
@@ -68,16 +71,19 @@ data class SearchUiState(
     val hasSearchedOnce: Boolean = false,
 )
 
+@Immutable
 data class LibraryUiState(
     val isLoadingYtm: Boolean = false,
     val ytmSections: List<HomeSection> = emptyList(),
 )
 
+@Immutable
 data class BrowseUiState(
     val isLoading: Boolean = false,
     val details: BrowseDetails? = null,
 )
 
+@Immutable
 data class LyricsUiState(
     val trackId: String = "",
     val isLoading: Boolean = false,

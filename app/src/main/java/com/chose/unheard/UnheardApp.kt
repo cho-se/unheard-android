@@ -7,12 +7,18 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.chose.unheard.playback.V8JsChallengeEvaluator
 
 /**
  * Configures bounded memory (15% heap) and disk (48 MB) image caches so modest devices
  * (e.g. Moto G04s / Unisoc T606) stay snappy at 60fps without GC pressure.
  */
 class UnheardApp : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        V8JsChallengeEvaluator.install(this)
+    }
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)

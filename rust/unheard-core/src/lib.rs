@@ -2,6 +2,7 @@ pub mod auth;
 pub mod innertube;
 pub mod lrc;
 pub mod lyrics;
+pub mod solver;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -110,10 +111,11 @@ pub use auth::{register_unheard_account, verify_unheard_token, RegisterResponse,
 pub use innertube::{
     cache_external_stream, clear_stream_cache, get_browse_details, get_home_feed,
     get_search_suggestions, get_up_next, get_user_library, invalidate_cached_stream,
-    prefetch_streams, resolve_audio_stream, resolve_audio_stream_excluding, search_music,
-    AudioCodec, BrowseDetails, HomeFeed, HomeSection, MediaCollectionItem, MediaItemKind,
-    SearchFilter, SearchResult, StreamInfo, Thumbnail, Track,
+    prefetch_streams, refresh_audio_stream, resolve_audio_stream, resolve_audio_stream_excluding,
+    search_music, AudioCodec, BrowseDetails, HomeFeed, HomeSection, MediaCollectionItem,
+    MediaItemKind, SearchFilter, SearchResult, StreamInfo, Thumbnail, Track,
 };
+pub use solver::{register_js_evaluator, JsEvaluator};
 pub use lrc::{
     detect_enhanced_lrc, find_active_line_index, parse_lrc, strip_lrc_timestamps, LrcLine,
     LrcMetadata, LrcWord, ParsedLyrics,
