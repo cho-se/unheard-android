@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
+import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.Track
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.bestThumbnailUrl
@@ -312,6 +313,7 @@ fun FullScreenPlayerOverlay(
     onJumpToQueueIndex: (Int) -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onToggleLyricVote: () -> Unit,
+    onSelectLyricProvider: (LyricSourceProvider) -> Unit,
 ) {
     val progressSnap = sheetProgressProvider()
     if (!isExpanded && progressSnap <= 0.004f) return
@@ -447,6 +449,7 @@ fun FullScreenPlayerOverlay(
                         playbackState = playbackState,
                         onSeekToMs = onSeekToMs,
                         onToggleVote = onToggleLyricVote,
+                        onSelectProvider = onSelectLyricProvider,
                         modifier = Modifier.weight(1f)
                     )
                     CompactTransportFooter(

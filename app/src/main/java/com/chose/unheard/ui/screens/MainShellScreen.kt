@@ -430,6 +430,7 @@ fun MainShellScreen(
             onJumpToQueueIndex = { viewModel.playerController.jumpToQueueIndex(it) },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             onToggleLyricVote = { viewModel.toggleCurrentLyricVote() },
+            onSelectLyricProvider = { viewModel.selectLyricProvider(it) },
         )
     }
 }

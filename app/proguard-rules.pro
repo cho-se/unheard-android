@@ -13,7 +13,10 @@
 -dontwarn java.awt.**
 -dontwarn javax.imageio.**
 
-# Keep Media3 PlaybackService, DataSource, and session entrypoints intact
+# Keep Media3 PlaybackService, DataSource, WebView JS Bridge, and session entrypoints intact
 -keep class androidx.media3.** { *; }
 -keep class com.chose.unheard.playback.** { *; }
 -keepclassmembers class * implements androidx.media3.common.Player { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

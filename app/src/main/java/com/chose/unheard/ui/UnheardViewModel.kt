@@ -10,12 +10,14 @@ import com.chose.unheard.core.BrowseDetails
 import com.chose.unheard.core.CoreException
 import com.chose.unheard.core.HomeSection
 import com.chose.unheard.core.LyricDocument
+import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.MediaCollectionItem
 import com.chose.unheard.core.RegisterResponse
 import com.chose.unheard.core.SearchFilter
 import com.chose.unheard.core.Track
 import com.chose.unheard.core.UnheardProfile
-import com.chose.unheard.core.fetchLyrics
+import com.chose.unheard.core.clearLyricsCache
+import com.chose.unheard.core.fetchLyricsBundle
 import com.chose.unheard.core.getBrowseDetails
 import com.chose.unheard.core.getHomeFeed
 import com.chose.unheard.core.getSearchSuggestions
@@ -32,6 +34,7 @@ import com.chose.unheard.data.LocalMusicStore
 import com.chose.unheard.data.PreferencesRepository
 import com.chose.unheard.data.SecureVault
 import com.chose.unheard.data.UserPreferencesState
+import com.chose.unheard.data.YoutubeCookieBridge
 import com.chose.unheard.playback.PlaybackUiState
 import com.chose.unheard.playback.PlayerController
 import com.chose.unheard.playback.StreamResolverCache
@@ -79,6 +82,7 @@ data class LyricsUiState(
     val trackId: String = "",
     val isLoading: Boolean = false,
     val document: LyricDocument? = null,
+    val alternatives: List<LyricDocument> = emptyList(),
     val voteNoticeRequired: Boolean = false,
 )
 
@@ -228,7 +232,9 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     fun saveYoutubeMusicCookies(cookies: String) {
         if (cookies.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            vault.ytmCookies = cookies
+            val merged = YoutubeCookieBridge.captureFromCookieManager(cookies).ifBlank { cookies }
+            vault.ytmCookies = merged
+            StreamResolverCache.clearAll()
             prefsRepo.setYtmConnected(true)
             loadHomeFeed(force = true)
             loadYoutubeLibrary(force = true)
@@ -261,7 +267,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             _homeState.update { it.copy(isLoading = true, hasError = false) }
             val langCode = uiPrefs.value.language.code
-            val cookie = vault.ytmCookies
+            val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
             runCatching { getHomeFeed(cookie, langCode) }
                 .onSuccess { feed ->
                     _homeState.update {
@@ -313,7 +319,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         searchJob?.cancel()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             _searchState.update { it.copy(isSearching = true) }
-            val cookie = vault.ytmCookies
+            val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
             runCatching { searchMusic(q, f, cookie) }
                 .onSuccess { res ->
                     _searchState.update {
@@ -334,7 +340,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadYoutubeLibrary(force: Boolean = false) {
-        val cookie = vault.ytmCookies
+        val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
         if (cookie.isNullOrBlank()) {
             _libraryState.value = LibraryUiState()
             return
@@ -362,7 +368,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         if (targetId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             _browseState.value = BrowseUiState(isLoading = true, details = null)
-            val cookie = vault.ytmCookies
+            val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
             runCatching { getBrowseDetails(targetId, cookie) }
                 .onSuccess { det ->
                     _browseState.value = BrowseUiState(isLoading = false, details = det)
@@ -390,7 +396,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
             playerController.playTracks(listOf(track), startIndex = 0, shuffle = false)
             radioJob?.cancel()
             radioJob = viewModelScope.launch(Dispatchers.IO) {
-                val cookie = vault.ytmCookies
+                val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
                 val upNext = runCatching { getUpNext(track.videoId, cookie) }.getOrDefault(emptyList())
                 if (upNext.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
@@ -413,7 +419,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // ========================================================================
-    // Unheard Lyrics & Upvoting
+    // Multi-Provider Lyrics (Unheard > LyricsPlus > LRCLIB > YTM) & Upvoting
     // ========================================================================
 
     private fun loadLyricsForTrack(track: Track) {
@@ -421,26 +427,39 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         _lyricsState.value = LyricsUiState(trackId = track.videoId, isLoading = true)
         lyricsJob = viewModelScope.launch(Dispatchers.IO) {
             val token = vault.unheardToken
-            val doc = runCatching {
-                fetchLyrics(
+            val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
+            val bundle = runCatching {
+                fetchLyricsBundle(
                     trackId = track.videoId,
                     title = track.title,
                     artist = track.artist,
-                    unheardToken = token
+                    album = track.album,
+                    durationSeconds = track.durationSeconds,
+                    unheardToken = token,
+                    ytmCookie = cookie
                 )
             }.getOrNull()
 
             _lyricsState.value = LyricsUiState(
                 trackId = track.videoId,
                 isLoading = false,
-                document = doc,
+                document = bundle?.primary,
+                alternatives = bundle?.alternatives.orEmpty(),
                 voteNoticeRequired = false
             )
         }
     }
 
+    fun selectLyricProvider(provider: LyricSourceProvider) {
+        _lyricsState.update { curr ->
+            val chosen = curr.alternatives.firstOrNull { it.provider == provider } ?: return@update curr
+            curr.copy(document = chosen, voteNoticeRequired = false)
+        }
+    }
+
     fun toggleCurrentLyricVote() {
         val doc = _lyricsState.value.document ?: return
+        if (doc.provider != LyricSourceProvider.UNHEARD) return
         val token = vault.unheardToken
         if (token.isNullOrBlank()) {
             _lyricsState.update { it.copy(voteNoticeRequired = true) }
@@ -450,12 +469,21 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
             runCatching { toggleLyricVote(doc.id, token) }
                 .onSuccess { res ->
                     _lyricsState.update { curr ->
+                        val updatedDoc = curr.document?.copy(
+                            userVoted = res.voted,
+                            votesCount = res.votesCount
+                        )
+                        val updatedAlts = curr.alternatives.map { alt ->
+                            if (alt.id == doc.id && alt.provider == LyricSourceProvider.UNHEARD) {
+                                alt.copy(userVoted = res.voted, votesCount = res.votesCount)
+                            } else {
+                                alt
+                            }
+                        }
                         curr.copy(
                             voteNoticeRequired = false,
-                            document = curr.document?.copy(
-                                userVoted = res.voted,
-                                votesCount = res.votesCount
-                            )
+                            document = updatedDoc,
+                            alternatives = updatedAlts
                         )
                     }
                 }
@@ -466,6 +494,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     fun clearCacheAndHistory() {
         viewModelScope.launch(Dispatchers.IO) {
             StreamResolverCache.clearAll()
+            runCatching { clearLyricsCache() }
             localStore.clearHistory()
             runCatching {
                 appCtx.imageLoader.memoryCache?.clear()

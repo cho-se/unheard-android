@@ -15,6 +15,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.chose.unheard.core.Thumbnail
 import com.chose.unheard.core.Track
+import com.chose.unheard.data.YoutubeCookieBridge
 import com.chose.unheard.data.bestThumbnailUrl
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -273,7 +274,7 @@ class PlayerController(
         if (nextTwoIds.isNotEmpty()) {
             prefetchJob?.cancel()
             prefetchJob = scope.launch(Dispatchers.IO) {
-                StreamResolverCache.prefetch(nextTwoIds, vault.ytmCookies)
+                StreamResolverCache.prefetch(nextTwoIds, YoutubeCookieBridge.getEffectiveCookies(vault))
             }
         }
 
@@ -311,7 +312,7 @@ class PlayerController(
             val upcomingTwo = freshTracks.take(2).map { it.videoId }
             prefetchJob?.cancel()
             prefetchJob = scope.launch(Dispatchers.IO) {
-                StreamResolverCache.prefetch(upcomingTwo, vault.ytmCookies)
+                StreamResolverCache.prefetch(upcomingTwo, YoutubeCookieBridge.getEffectiveCookies(vault))
             }
         }
     }

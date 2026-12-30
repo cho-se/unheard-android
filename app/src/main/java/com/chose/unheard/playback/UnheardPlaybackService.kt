@@ -18,6 +18,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.chose.unheard.MainActivity
 import com.chose.unheard.data.SecureVault
+import com.chose.unheard.data.YoutubeCookieBridge
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +60,7 @@ class UnheardPlaybackService : MediaSessionService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val streamDataSourceFactory = UnheardStreamDataSource.Factory(vault)
+        val streamDataSourceFactory = UnheardStreamDataSource.Factory(applicationContext, vault)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -90,7 +91,7 @@ class UnheardPlaybackService : MediaSessionService() {
             if (upcomingIds.isEmpty()) return
             lookaheadJob?.cancel()
             lookaheadJob = serviceScope.launch {
-                StreamResolverCache.prefetch(upcomingIds, vault.ytmCookies)
+                StreamResolverCache.prefetch(upcomingIds, YoutubeCookieBridge.getEffectiveCookies(vault))
             }
         }
 

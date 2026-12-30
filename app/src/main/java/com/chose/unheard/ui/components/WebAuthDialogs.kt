@@ -39,15 +39,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.chose.unheard.data.AppThemeStyle
+import com.chose.unheard.data.YoutubeCookieBridge
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 
-private fun hasAuthenticatedYoutubeCookie(cookies: String?): Boolean {
-    if (cookies.isNullOrBlank()) return false
-    return cookies.contains("SAPISID=") ||
-        cookies.contains("__Secure-3PAPISID=") ||
-        cookies.contains("__Secure-1PAPISID=")
-}
+private fun hasAuthenticatedYoutubeCookie(cookies: String?): Boolean =
+    YoutubeCookieBridge.hasAuthTokens(cookies)
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -111,11 +108,7 @@ fun YtmLoginWebViewDialog(
                             btnShape
                         )
                         .clickable(enabled = latestCookies.isNotBlank()) {
-                            CookieManager.getInstance().flush()
-                            val captured = CookieManager.getInstance()
-                                .getCookie("https://music.youtube.com")
-                                .orEmpty()
-                                .ifBlank { latestCookies }
+                            val captured = YoutubeCookieBridge.captureFromCookieManager(latestCookies)
                             if (captured.isNotBlank()) {
                                 onCookiesCaptured(captured)
                             }
@@ -163,14 +156,11 @@ fun YtmLoginWebViewDialog(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 isLoading = false
-                                val cookies = cookieMgr
-                                    .getCookie("https://music.youtube.com")
-                                    .orEmpty()
+                                val cookies = YoutubeCookieBridge.captureFromCookieManager(latestCookies)
                                 latestCookies = cookies
                                 if (url?.startsWith("https://music.youtube.com") == true &&
                                     hasAuthenticatedYoutubeCookie(cookies)
                                 ) {
-                                    cookieMgr.flush()
                                     onCookiesCaptured(cookies)
                                 }
                             }

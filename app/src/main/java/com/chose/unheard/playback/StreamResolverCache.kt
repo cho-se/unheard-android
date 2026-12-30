@@ -1,6 +1,7 @@
 package com.chose.unheard.playback
 
 import com.chose.unheard.core.StreamInfo
+import com.chose.unheard.core.cacheExternalStream
 import com.chose.unheard.core.clearStreamCache
 import com.chose.unheard.core.invalidateCachedStream
 import com.chose.unheard.core.prefetchStreams
@@ -9,7 +10,7 @@ import com.chose.unheard.core.resolveAudioStreamExcluding
 
 /**
  * Bridge to the Rust 4-hour 200-entry in-memory stream URL cache (`0 ms` cache hits)
- * with lookahead prefetching and client-exclusion retry support.
+ * with lookahead prefetching, WebView session caching, and client-exclusion retry support.
  */
 object StreamResolverCache {
 
@@ -28,6 +29,10 @@ object StreamResolverCache {
                 excludedClients = excludedClients
             )
         }
+    }
+
+    fun cacheExternal(stream: StreamInfo) {
+        runCatching { cacheExternalStream(stream) }
     }
 
     fun prefetch(videoIds: List<String>, cookie: String?) {

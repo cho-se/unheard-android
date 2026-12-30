@@ -192,56 +192,69 @@ pub fn compute_sapisidhash_header(cookie_str: &str, timestamp: u64) -> Option<St
 }
 
 // ============================================================================
-// Persistent In-Memory visitorData Cache
+// Persistent Host-Separated In-Memory visitorData Caches
+// (CRITICAL: Never send authenticated music.youtube.com visitorData to cookie-less www.youtube.com)
 // ============================================================================
 
-static CACHED_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static CACHED_YT_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static CACHED_YTM_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 
-fn visitor_data_slot() -> &'static RwLock<Option<String>> {
-    CACHED_VISITOR_DATA.get_or_init(|| RwLock::new(None))
+fn yt_visitor_slot() -> &'static RwLock<Option<String>> {
+    CACHED_YT_VISITOR_DATA.get_or_init(|| RwLock::new(None))
 }
 
-fn read_cached_visitor_data() -> Option<String> {
-    visitor_data_slot().read().ok().and_then(|g| g.clone())
+fn ytm_visitor_slot() -> &'static RwLock<Option<String>> {
+    CACHED_YTM_VISITOR_DATA.get_or_init(|| RwLock::new(None))
 }
 
-fn store_visitor_data(visitor_data: &str) {
+fn read_cached_yt_visitor_data() -> Option<String> {
+    yt_visitor_slot().read().ok().and_then(|g| g.clone())
+}
+
+pub(crate) fn read_cached_ytm_visitor_data() -> Option<String> {
+    ytm_visitor_slot().read().ok().and_then(|g| g.clone())
+}
+
+fn store_yt_visitor_data(visitor_data: &str) {
     let trimmed = visitor_data.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    if let Ok(mut guard) = visitor_data_slot().write() {
-        *guard = Some(trimmed.to_string());
+    if !trimmed.is_empty() {
+        if let Ok(mut guard) = yt_visitor_slot().write() {
+            *guard = Some(trimmed.to_string());
+        }
     }
 }
 
-fn extract_and_cache_visitor_data(json_val: &Value) -> Option<String> {
-    if let Some(vd) = json_val
+fn store_ytm_visitor_data(visitor_data: &str) {
+    let trimmed = visitor_data.trim();
+    if !trimmed.is_empty() {
+        if let Ok(mut guard) = ytm_visitor_slot().write() {
+            *guard = Some(trimmed.to_string());
+        }
+    }
+}
+
+fn extract_visitor_data_str(json_val: &Value) -> Option<String> {
+    json_val
         .pointer("/responseContext/visitorData")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        store_visitor_data(vd);
-        return Some(vd.to_string());
-    }
-    None
+        .map(str::to_string)
 }
 
-/// Returns cached `visitorData` (captured from `FEmusic_home` / browse responses),
-/// or fetches one once via `/youtubei/v1/visitor_id` (with `sw.js_data` fallback).
-fn get_or_fetch_visitor_data(client: &reqwest::blocking::Client) -> Option<String> {
-    if let Some(existing) = read_cached_visitor_data() {
+/// Fetches or returns clean anonymous `visitorData` strictly from `https://www.youtube.com`.
+fn get_or_fetch_yt_visitor_data(client: &reqwest::blocking::Client) -> Option<String> {
+    if let Some(existing) = read_cached_yt_visitor_data() {
         return Some(existing);
     }
 
-    // Primary: lightweight /youtubei/v1/visitor_id call
+    // Primary: lightweight /youtubei/v1/visitor_id on www.youtube.com
     let visitor_url = format!("{}/visitor_id?prettyPrint=false", YT_BASE);
     let visitor_body = json!({
         "context": {
             "client": {
                 "clientName": "ANDROID_VR",
-                "clientVersion": "1.60.19",
+                "clientVersion": "1.61.48",
                 "deviceMake": "Oculus",
                 "deviceModel": "Quest 3",
                 "osName": "Android",
@@ -257,24 +270,25 @@ fn get_or_fetch_visitor_data(client: &reqwest::blocking::Client) -> Option<Strin
         .post(&visitor_url)
         .header(
             "User-Agent",
-            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
         )
         .header("X-YouTube-Client-Name", "28")
-        .header("X-YouTube-Client-Version", "1.60.19")
+        .header("X-YouTube-Client-Version", "1.61.48")
         .header("Content-Type", "application/json")
         .json(&visitor_body)
         .send()
     {
         if resp.status().is_success() {
             if let Ok(val) = resp.json::<Value>() {
-                if let Some(vd) = extract_and_cache_visitor_data(&val) {
+                if let Some(vd) = extract_visitor_data_str(&val) {
+                    store_yt_visitor_data(&vd);
                     return Some(vd);
                 }
             }
         }
     }
 
-    // Secondary fallback: YouTube sw.js_data bootstrap payload
+    // Secondary fallback: www.youtube.com/sw.js_data bootstrap payload
     if let Ok(resp) = client
         .get("https://www.youtube.com/sw.js_data")
         .header("User-Agent", WEB_REMIX_UA)
@@ -287,7 +301,7 @@ fn get_or_fetch_visitor_data(client: &reqwest::blocking::Client) -> Option<Strin
                     .and_then(|c| c.get(1))
                     .map(|m| m.as_str().to_string())
                 {
-                    store_visitor_data(&vd);
+                    store_yt_visitor_data(&vd);
                     return Some(vd);
                 }
             }
@@ -297,7 +311,55 @@ fn get_or_fetch_visitor_data(client: &reqwest::blocking::Client) -> Option<Strin
     None
 }
 
-fn web_remix_context(lang: &str) -> Value {
+/// Fetches or returns `visitorData` for `https://music.youtube.com`.
+fn get_or_fetch_ytm_visitor_data(
+    client: &reqwest::blocking::Client,
+    cookie: Option<&str>,
+) -> Option<String> {
+    if let Some(existing) = read_cached_ytm_visitor_data() {
+        return Some(existing);
+    }
+    if let Some(raw_cookie) = cookie {
+        if let Some(vc) = extract_cookie_value(raw_cookie, "VISITOR_INFO1_LIVE") {
+            return Some(vc);
+        }
+    }
+    let visitor_url = format!("{}/visitor_id?prettyPrint=false", YTM_BASE);
+    let visitor_body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": WEB_REMIX_VERSION,
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+    if let Ok(resp) = client
+        .post(&visitor_url)
+        .header("User-Agent", WEB_REMIX_UA)
+        .header("Origin", YTM_ORIGIN)
+        .header("X-Origin", YTM_ORIGIN)
+        .header("Referer", "https://music.youtube.com/")
+        .header("X-YouTube-Client-Name", "67")
+        .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+        .header("Content-Type", "application/json")
+        .json(&visitor_body)
+        .send()
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<Value>() {
+                if let Some(vd) = extract_visitor_data_str(&val) {
+                    store_ytm_visitor_data(&vd);
+                    return Some(vd);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn web_remix_context(lang: &str) -> Value {
     let hl = if lang.trim().is_empty() { "es" } else { lang.trim() };
     let mut client_obj = json!({
         "clientName": "WEB_REMIX",
@@ -306,7 +368,7 @@ fn web_remix_context(lang: &str) -> Value {
         "gl": "US",
         "platform": "MOBILE"
     });
-    if let Some(vd) = read_cached_visitor_data() {
+    if let Some(vd) = read_cached_ytm_visitor_data() {
         if let Some(map) = client_obj.as_object_mut() {
             map.insert("visitorData".to_string(), Value::String(vd));
         }
@@ -347,7 +409,7 @@ fn post_ytm_json(
         if let Some(auth) = compute_sapisidhash_header(raw_cookie, unix_now()) {
             req = req.header("Authorization", auth);
         }
-        if let Some(visitor) = read_cached_visitor_data()
+        if let Some(visitor) = read_cached_ytm_visitor_data()
             .or_else(|| extract_cookie_value(raw_cookie, "VISITOR_INFO1_LIVE"))
         {
             req = req.header("X-Goog-Visitor-Id", visitor);
@@ -355,7 +417,7 @@ fn post_ytm_json(
         }
     }
     if !visitor_header_sent {
-        if let Some(vd) = read_cached_visitor_data() {
+        if let Some(vd) = read_cached_ytm_visitor_data() {
             req = req.header("X-Goog-Visitor-Id", vd);
         }
     }
@@ -384,8 +446,10 @@ fn post_ytm_json(
     let parsed: Value = serde_json::from_str(&text).map_err(|e| CoreError::Parse {
         reason: format!("Invalid InnerTube JSON: {}", e),
     })?;
-    // Capture visitorData from FEmusic_home / browse / search / next responses automatically
-    let _ = extract_and_cache_visitor_data(&parsed);
+    // Capture visitorData strictly into YTM host slot
+    if let Some(vd) = extract_visitor_data_str(&parsed) {
+        store_ytm_visitor_data(&vd);
+    }
     Ok(parsed)
 }
 
@@ -1440,6 +1504,16 @@ fn put_cached_stream(video_id: &str, stream: &StreamInfo) {
     }
 }
 
+/// Stores an externally resolved direct stream (e.g. Android WebView BotGuard fallback)
+/// into the shared 4-hour 200-entry RAM cache for 0 ms instant ExoPlayer playback.
+#[uniffi::export]
+pub fn cache_external_stream(stream: StreamInfo) {
+    let vid = stream.video_id.trim();
+    if vid.len() == 11 && !stream.url.trim().is_empty() {
+        put_cached_stream(vid, &stream);
+    }
+}
+
 #[uniffi::export]
 pub fn invalidate_cached_stream(video_id: String) {
     let trimmed = video_id.trim();
@@ -1457,6 +1531,7 @@ pub fn clear_stream_cache() {
 
 struct PlayerClientProfile {
     name: &'static str,
+    short_tag: &'static str,
     endpoint_base: &'static str,
     client_id_header: &'static str,
     client_version: &'static str,
@@ -1468,19 +1543,20 @@ struct PlayerClientProfile {
     context_json: Value,
 }
 
-/// Ordered InnerTube player fallback chain:
-/// 1. `ANDROID_VR` (NO cookies, NO Authorization — fastest direct opus/m4a URLs)
-/// 2. `IOS` 20.10.4 (NO cookies, NO Authorization — clean mobile fallback)
-/// 3. `TVHTML5` 7.20250312.16.00 & `TVHTML5_SIMPLY_EMBEDDED_PLAYER` (WITH user's Google cookies +
-///    `SAPISIDHASH` computed for `https://www.youtube.com` + `X-Goog-AuthUser: 0` when logged in)
+/// Ordered 4-step InnerTube player fallback chain:
+/// 1. `ANDROID_VR` 1.61.48 on `www.youtube.com` (NO cookies, NO Authorization)
+/// 2. `TVHTML5_SIMPLY_EMBEDDED_PLAYER` 2.0 on `www.youtube.com` (first WITH cookies if present, then WITHOUT cookies)
+/// 3. `ANDROID_TESTSUITE` 1.9 & `IOS` 20.10.4 on `www.youtube.com` (NO cookies, cipher-free direct URLs)
+/// 4. `WEB_REMIX` on `music.youtube.com` (WITH authenticated cookies + `SAPISIDHASH` for `music.youtube.com`)
 fn player_client_profiles() -> Vec<PlayerClientProfile> {
     vec![
         PlayerClientProfile {
             name: "ANDROID_VR",
+            short_tag: "VR",
             endpoint_base: YT_BASE,
             client_id_header: "28",
-            client_version: "1.60.19",
-            user_agent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            client_version: "1.61.48",
+            user_agent: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             requires_cookie: false,
             send_cookie: false,
             origin_header: None,
@@ -1488,7 +1564,7 @@ fn player_client_profiles() -> Vec<PlayerClientProfile> {
             context_json: json!({
                 "client": {
                     "clientName": "ANDROID_VR",
-                    "clientVersion": "1.60.19",
+                    "clientVersion": "1.61.48",
                     "deviceMake": "Oculus",
                     "deviceModel": "Quest 3",
                     "osName": "Android",
@@ -1500,7 +1576,77 @@ fn player_client_profiles() -> Vec<PlayerClientProfile> {
             }),
         },
         PlayerClientProfile {
+            name: "TVHTML5_EMBED_AUTH",
+            short_tag: "TV+",
+            endpoint_base: YT_BASE,
+            client_id_header: "85",
+            client_version: "2.0",
+            user_agent: "Mozilla/5.0 (PlayStation; PlayStation 5/6.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+            requires_cookie: true,
+            send_cookie: true,
+            origin_header: Some(YT_ORIGIN),
+            referer_header: Some("https://www.youtube.com/"),
+            context_json: json!({
+                "client": {
+                    "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "clientVersion": "2.0",
+                    "hl": "en",
+                    "gl": "US"
+                },
+                "thirdParty": {
+                    "embedUrl": "https://www.youtube.com/"
+                }
+            }),
+        },
+        PlayerClientProfile {
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            short_tag: "TV",
+            endpoint_base: YT_BASE,
+            client_id_header: "85",
+            client_version: "2.0",
+            user_agent: "Mozilla/5.0 (PlayStation; PlayStation 5/6.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+            requires_cookie: false,
+            send_cookie: false,
+            origin_header: Some(YT_ORIGIN),
+            referer_header: Some("https://www.youtube.com/"),
+            context_json: json!({
+                "client": {
+                    "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "clientVersion": "2.0",
+                    "hl": "en",
+                    "gl": "US"
+                },
+                "thirdParty": {
+                    "embedUrl": "https://www.youtube.com/"
+                }
+            }),
+        },
+        PlayerClientProfile {
+            name: "ANDROID_TESTSUITE",
+            short_tag: "TS",
+            endpoint_base: YT_BASE,
+            client_id_header: "30",
+            client_version: "1.9",
+            user_agent: "com.google.android.youtube/1.9 (Linux; U; Android 12; en_US; Pixel 6 Build/SQ3A.220705.004) gzip",
+            requires_cookie: false,
+            send_cookie: false,
+            origin_header: None,
+            referer_header: None,
+            context_json: json!({
+                "client": {
+                    "clientName": "ANDROID_TESTSUITE",
+                    "clientVersion": "1.9",
+                    "androidSdkVersion": 32,
+                    "osName": "Android",
+                    "osVersion": "12",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }),
+        },
+        PlayerClientProfile {
             name: "IOS",
+            short_tag: "IOS",
             endpoint_base: YT_BASE,
             client_id_header: "5",
             client_version: "20.10.4",
@@ -1523,47 +1669,50 @@ fn player_client_profiles() -> Vec<PlayerClientProfile> {
             }),
         },
         PlayerClientProfile {
-            name: "TVHTML5",
-            endpoint_base: YT_BASE,
-            client_id_header: "7",
-            client_version: "7.20250312.16.00",
-            user_agent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            name: "WEB_REMIX",
+            short_tag: "WEB",
+            endpoint_base: YTM_BASE,
+            client_id_header: "67",
+            client_version: WEB_REMIX_VERSION,
+            user_agent: WEB_REMIX_UA,
             requires_cookie: true,
             send_cookie: true,
-            origin_header: Some(YT_ORIGIN),
-            referer_header: Some("https://www.youtube.com/tv"),
+            origin_header: Some(YTM_ORIGIN),
+            referer_header: Some("https://music.youtube.com/"),
             context_json: json!({
                 "client": {
-                    "clientName": "TVHTML5",
-                    "clientVersion": "7.20250312.16.00",
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": WEB_REMIX_VERSION,
                     "hl": "en",
-                    "gl": "US"
-                }
-            }),
-        },
-        PlayerClientProfile {
-            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            endpoint_base: YT_BASE,
-            client_id_header: "85",
-            client_version: "2.0",
-            user_agent: "Mozilla/5.0 (PlayStation; PlayStation 5/6.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
-            requires_cookie: true,
-            send_cookie: true,
-            origin_header: Some(YT_ORIGIN),
-            referer_header: Some("https://www.youtube.com/"),
-            context_json: json!({
-                "client": {
-                    "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                    "clientVersion": "2.0",
-                    "hl": "en",
-                    "gl": "US"
-                },
-                "thirdParty": {
-                    "embedUrl": "https://www.youtube.com"
+                    "gl": "US",
+                    "platform": "MOBILE"
                 }
             }),
         },
     ]
+}
+
+fn compact_playability_code(raw: &str) -> &'static str {
+    let up = raw.to_ascii_uppercase();
+    if up.contains("SIGNATURE_CIPHER") || up.contains("CIPHER") {
+        "CIPHER"
+    } else if up.contains("LOGIN_REQUIRED") {
+        "LOGIN_REQUIRED"
+    } else if up.contains("AGE_") || up.contains("CONTENT_CHECK") {
+        "AGE_RESTRICTED"
+    } else if up.contains("UNPLAYABLE") {
+        "UNPLAYABLE"
+    } else if up.contains("EMPTY_AUDIO") || up.contains("NO_ADAPTIVE") {
+        "NO_AUDIO"
+    } else if up.contains("403") {
+        "403"
+    } else if up.contains("401") {
+        "401"
+    } else if up.contains("NETWORK") {
+        "NET"
+    } else {
+        "ERROR"
+    }
 }
 
 fn inject_visitor_data_into_context(base_context: &Value, visitor_data: Option<&str>) -> Value {
@@ -1743,8 +1892,11 @@ pub fn resolve_audio_stream_excluding(
     }
 
     let client = shared_http_client()?;
-    let visitor_data = get_or_fetch_visitor_data(client);
+    let yt_visitor_data = get_or_fetch_yt_visitor_data(client);
     let clean_cookie = cookie.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let has_valid_auth_cookie = clean_cookie
+        .and_then(|c| compute_sapisidhash_header_for_origin(c, unix_now(), YT_ORIGIN))
+        .is_some();
     let mut diagnostics: Vec<String> = Vec::new();
 
     for profile in player_client_profiles() {
@@ -1754,13 +1906,20 @@ pub fn resolve_audio_stream_excluding(
         {
             continue;
         }
-        if profile.requires_cookie && clean_cookie.is_none() {
+        if profile.requires_cookie && !has_valid_auth_cookie {
             continue;
         }
 
+        // Use host-matched visitorData (YT_BASE -> www.youtube.com, YTM_BASE -> music.youtube.com)
+        let host_visitor = if profile.endpoint_base == YTM_BASE {
+            get_or_fetch_ytm_visitor_data(client, clean_cookie)
+        } else {
+            yt_visitor_data.clone()
+        };
+
         let url = format!("{}/player?prettyPrint=false", profile.endpoint_base);
         let context_with_visitor =
-            inject_visitor_data_into_context(&profile.context_json, visitor_data.as_deref());
+            inject_visitor_data_into_context(&profile.context_json, host_visitor.as_deref());
         let body = json!({
             "context": context_with_visitor,
             "videoId": vid,
@@ -1775,7 +1934,7 @@ pub fn resolve_audio_stream_excluding(
             .header("X-YouTube-Client-Version", profile.client_version)
             .header("Content-Type", "application/json");
 
-        if let Some(ref vd) = visitor_data {
+        if let Some(ref vd) = host_visitor {
             req = req.header("X-Goog-Visitor-Id", vd.as_str());
         }
 
@@ -1786,14 +1945,19 @@ pub fn resolve_audio_stream_excluding(
             req = req.header("Referer", referer);
         }
 
-        // CRITICAL: ANDROID_VR and IOS have send_cookie = false so web cookies/Authorization
-        // are NEVER mixed with mobile clients. TVHTML5 only sends cookies + SAPISIDHASH for YT_ORIGIN.
         if profile.send_cookie {
             if let Some(raw_cookie) = clean_cookie {
+                let hash_origin = profile.origin_header.unwrap_or(YT_ORIGIN);
+                let host_referer = profile
+                    .referer_header
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{}/", hash_origin));
                 req = req
                     .header("Cookie", raw_cookie)
+                    .header("Origin", hash_origin)
+                    .header("X-Origin", hash_origin)
+                    .header("Referer", host_referer)
                     .header("X-Goog-AuthUser", "0");
-                let hash_origin = profile.origin_header.unwrap_or(YT_ORIGIN);
                 if let Some(auth) =
                     compute_sapisidhash_header_for_origin(raw_cookie, unix_now(), hash_origin)
                 {
@@ -1805,9 +1969,10 @@ pub fn resolve_audio_stream_excluding(
         match req.json(&body).send() {
             Ok(resp) if resp.status().is_success() => match resp.json::<Value>() {
                 Ok(player_json) => {
-                    // Refresh visitorData if response provided a newer one (only on cookie-less calls)
-                    if !profile.send_cookie {
-                        let _ = extract_and_cache_visitor_data(&player_json);
+                    if !profile.send_cookie && profile.endpoint_base == YT_BASE {
+                        if let Some(vd) = extract_visitor_data_str(&player_json) {
+                            store_yt_visitor_data(&vd);
+                        }
                     }
                     match select_best_audio_stream_from_player_json(
                         vid,
@@ -1820,30 +1985,223 @@ pub fn resolve_audio_stream_excluding(
                             return Ok(stream);
                         }
                         Err(playability) => {
-                            diagnostics.push(format!("[{}] {}", profile.name, playability));
+                            diagnostics.push(format!(
+                                "{}:{}",
+                                profile.short_tag,
+                                compact_playability_code(&playability)
+                            ));
                         }
                     }
                 }
-                Err(parse_err) => {
-                    diagnostics.push(format!("[{}] JSON_PARSE_ERROR: {}", profile.name, parse_err));
+                Err(_) => {
+                    diagnostics.push(format!("{}:PARSE", profile.short_tag));
                 }
             },
             Ok(resp) => {
-                diagnostics.push(format!("[{}] HTTP {}", profile.name, resp.status().as_u16()));
+                diagnostics.push(format!("{}:{}", profile.short_tag, resp.status().as_u16()));
             }
-            Err(net_err) => {
-                diagnostics.push(format!("[{}] NETWORK: {}", profile.name, net_err));
+            Err(_) => {
+                diagnostics.push(format!("{}:NET", profile.short_tag));
             }
         }
     }
 
     let summary = if diagnostics.is_empty() {
-        "UNPLAYABLE: all InnerTube clients excluded or unavailable".to_string()
+        "UNPLAYABLE".to_string()
     } else {
         diagnostics.join(" | ")
     };
 
     Err(CoreError::NotFound { reason: summary })
+}
+
+/// Async YouTube Music Native Lyrics extractor (Provider 4):
+/// Queries `/youtubei/v1/next` for `MPLYt_...` lyrics tab `browseId`, then `/youtubei/v1/browse`,
+/// parsing either `timedLyricsData` (`LineByLine`) or `musicDescriptionShelfRenderer` (`Static`).
+pub(crate) async fn fetch_ytm_native_lyrics_async(
+    client: &reqwest::Client,
+    video_id: &str,
+    cookie: Option<&str>,
+) -> Option<crate::lrc::ParsedLyrics> {
+    let vid = video_id.trim();
+    if vid.len() != 11 {
+        return None;
+    }
+
+    async fn post_ytm_async(
+        client: &reqwest::Client,
+        endpoint: &str,
+        body: &Value,
+        cookie: Option<&str>,
+    ) -> Option<Value> {
+        let url = format!("{}/{}?prettyPrint=false", YTM_BASE, endpoint);
+        let mut req = client
+            .post(&url)
+            .header("User-Agent", WEB_REMIX_UA)
+            .header("Origin", YTM_ORIGIN)
+            .header("Referer", "https://music.youtube.com/")
+            .header("X-Origin", YTM_ORIGIN)
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+            .header("Content-Type", "application/json");
+
+        if let Some(raw_cookie) = cookie.map(str::trim).filter(|c| !c.is_empty()) {
+            req = req
+                .header("Cookie", raw_cookie)
+                .header("X-Goog-AuthUser", "0");
+            if let Some(auth) = compute_sapisidhash_header(raw_cookie, unix_now()) {
+                req = req.header("Authorization", auth);
+            }
+        }
+        if let Some(vd) = read_cached_ytm_visitor_data() {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
+
+        let resp = req.json(body).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().await.ok()
+    }
+
+    fn find_lyrics_browse_id(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(bid) = map.get("browseId").and_then(Value::as_str) {
+                    if bid.starts_with("MPLYt") {
+                        return Some(bid.to_string());
+                    }
+                }
+                for child in map.values() {
+                    if let Some(found) = find_lyrics_browse_id(child) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(arr) => arr.iter().find_map(find_lyrics_browse_id),
+            _ => None,
+        }
+    }
+
+    fn extract_timed_or_static_ytm_lyrics(root: &Value) -> Option<crate::lrc::ParsedLyrics> {
+        fn find_timed_array<'a>(v: &'a Value) -> Option<&'a Vec<Value>> {
+            match v {
+                Value::Object(map) => {
+                    if let Some(arr) = map.get("timedLyricsData").and_then(Value::as_array) {
+                        if !arr.is_empty() {
+                            return Some(arr);
+                        }
+                    }
+                    map.values().find_map(find_timed_array)
+                }
+                Value::Array(arr) => arr.iter().find_map(find_timed_array),
+                _ => None,
+            }
+        }
+
+        if let Some(timed_arr) = find_timed_array(root) {
+            let mut lines = Vec::new();
+            for item in timed_arr {
+                let text = item
+                    .get("lyricLine")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let start_ms = item
+                    .pointer("/cueRange/startTimeMilliseconds")
+                    .and_then(|v| {
+                        v.as_str()
+                            .and_then(|s| s.parse::<f64>().ok())
+                            .or_else(|| v.as_f64())
+                    });
+                if let Some(ms) = start_ms {
+                    let sec = (ms / 1000.0).max(0.0);
+                    lines.push(crate::lrc::LrcLine {
+                        time_sec: Some(sec),
+                        time_tag: crate::lrc::format_time_tag(sec, false),
+                        text: text.to_string(),
+                        words: Vec::new(),
+                    });
+                }
+            }
+            if lines.iter().any(|l| !l.text.is_empty()) {
+                return Some(crate::lrc::ParsedLyrics {
+                    is_synced: true,
+                    is_word_synced: false,
+                    meta: crate::lrc::LrcMetadata {
+                        title: String::new(),
+                        artist: String::new(),
+                        album: String::new(),
+                        author: "YouTube Music".to_string(),
+                        offset_ms: 0,
+                    },
+                    lines,
+                });
+            }
+        }
+
+        fn find_description_text(v: &Value) -> Option<String> {
+            match v {
+                Value::Object(map) => {
+                    if let Some(shelf) = map.get("musicDescriptionShelfRenderer") {
+                        let txt = shelf
+                            .get("description")
+                            .map(runs_text)
+                            .unwrap_or_default();
+                        if !txt.trim().is_empty() {
+                            return Some(txt);
+                        }
+                    }
+                    map.values().find_map(find_description_text)
+                }
+                Value::Array(arr) => arr.iter().find_map(find_description_text),
+                _ => None,
+            }
+        }
+
+        let plain = find_description_text(root)?;
+        let lines: Vec<crate::lrc::LrcLine> = plain
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| crate::lrc::LrcLine {
+                time_sec: None,
+                time_tag: String::new(),
+                text: l.to_string(),
+                words: Vec::new(),
+            })
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        Some(crate::lrc::ParsedLyrics {
+            is_synced: false,
+            is_word_synced: false,
+            meta: crate::lrc::LrcMetadata {
+                title: String::new(),
+                artist: String::new(),
+                album: String::new(),
+                author: "YouTube Music".to_string(),
+                offset_ms: 0,
+            },
+            lines,
+        })
+    }
+
+    let next_body = json!({
+        "context": web_remix_context("es"),
+        "videoId": vid
+    });
+    let next_json = post_ytm_async(client, "next", &next_body, cookie).await?;
+    let browse_id = find_lyrics_browse_id(&next_json)?;
+
+    let browse_body = json!({
+        "context": web_remix_context("es"),
+        "browseId": browse_id
+    });
+    let browse_json = post_ytm_async(client, "browse", &browse_body, cookie).await?;
+    extract_timed_or_static_ytm_lyrics(&browse_json)
 }
 
 #[uniffi::export]
@@ -2064,7 +2422,7 @@ mod tests {
             resolved.bitrate,
             cold_ms,
             warm_us,
-            read_cached_visitor_data()
+            read_cached_yt_visitor_data()
         );
 
         assert_eq!(resolved.url, cached.url);
