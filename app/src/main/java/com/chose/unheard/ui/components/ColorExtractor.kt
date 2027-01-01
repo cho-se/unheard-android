@@ -5,9 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Size
+import com.chose.unheard.data.AppThemeStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -25,8 +27,19 @@ data class ShaderPalette(
             secondary = Color(0xFF1D1F27),
             deepBase = Color(0xFF070709),
         )
+        private val DefaultWarm = ShaderPalette(
+            primary = Color(0xFF5A3F29),
+            secondary = Color(0xFF33291F),
+            deepBase = Color(0xFF12100E),
+        )
+
+        fun defaultFor(style: AppThemeStyle): ShaderPalette =
+            if (style == AppThemeStyle.EXPRESIVO) DefaultWarm else DefaultMonochrome
     }
 }
+
+/** Pastel tint of the cover, light enough to always carry dark text or icons. */
+fun ShaderPalette.softAccent(): Color = lerp(primary, Color.White, 0.76f)
 
 /**
  * Ultra-fast dominant color extractor from album cover thumbnail (downsampled 24x24, zero Palette AAR bloat).

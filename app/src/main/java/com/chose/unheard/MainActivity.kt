@@ -35,6 +35,7 @@ private object Routes {
     const val PERMISSIONS = "permissions"
     const val LOGIN = "login"
     const val SHELL = "shell"
+    val ONBOARDING = setOf<String?>(WELCOME, THEME, PERMISSIONS, LOGIN)
 }
 
 class MainActivity : ComponentActivity() {
@@ -86,10 +87,22 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
         NavHost(
             navController = navController,
             startDestination = startRoute,
-            enterTransition = { UnheardMotion.navEnter(prefs.themeStyle) },
-            exitTransition = { UnheardMotion.navExit(prefs.themeStyle) },
-            popEnterTransition = { UnheardMotion.navPopEnter(prefs.themeStyle) },
-            popExitTransition = { UnheardMotion.navPopExit(prefs.themeStyle) },
+            enterTransition = {
+                if (targetState.destination.route in Routes.ONBOARDING && initialState.destination.route != Routes.SHELL) {
+                    UnheardMotion.enter(prefs.themeStyle, forward = true)
+                } else {
+                    UnheardMotion.shellEnter(prefs.themeStyle)
+                }
+            },
+            exitTransition = {
+                if (targetState.destination.route in Routes.ONBOARDING && initialState.destination.route != Routes.SHELL) {
+                    UnheardMotion.exit(prefs.themeStyle, forward = true)
+                } else {
+                    UnheardMotion.shellExit()
+                }
+            },
+            popEnterTransition = { UnheardMotion.enter(prefs.themeStyle, forward = false) },
+            popExitTransition = { UnheardMotion.exit(prefs.themeStyle, forward = false) },
         ) {
             // 1. Inicio
             composable(Routes.WELCOME) {

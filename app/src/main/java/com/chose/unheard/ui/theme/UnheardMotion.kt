@@ -1,10 +1,13 @@
 package com.chose.unheard.ui.theme
 
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -14,145 +17,159 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.chose.unheard.data.AppThemeStyle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /**
- * 60fps GPU-accelerated theme motion profiles tailored for modest SoCs (Unisoc T606 / Moto G04s).
- * All interactive feedback modifies RenderNode properties via graphicsLayer without triggering relayouts.
+ * Single source of motion tokens for both themes.
+ * - SIMPLE: fast editorial curve, never bounces.
+ * - EXPRESIVO: real springs, one for spatial expansion and a livelier one for micro-interactions.
  */
 object UnheardMotion {
+    val Editorial = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
-    fun navEnter(style: AppThemeStyle): EnterTransition = when (style) {
-        AppThemeStyle.EXPRESIVO -> {
-            scaleIn(
-                initialScale = 0.94f,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
-            ) + fadeIn(tween(220))
-        }
-        AppThemeStyle.SIMPLE -> {
-            slideInHorizontally(
-                initialOffsetX = { (it * 0.08f).toInt() },
-                animationSpec = tween(195, easing = FastOutSlowInEasing)
-            ) + fadeIn(tween(180, easing = FastOutSlowInEasing))
-        }
-        AppThemeStyle.BRUTALISTA -> {
-            slideInHorizontally(
-                initialOffsetX = { (it * 0.04f).toInt() },
-                animationSpec = tween(85, easing = LinearOutSlowInEasing)
-            ) + fadeIn(tween(70))
-        }
+    /** Large movement: sheets, covers, page slides, size changes. */
+    fun <T> expand(style: AppThemeStyle, threshold: T? = null): FiniteAnimationSpec<T> = when (style) {
+        AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.72f, stiffness = 380f, visibilityThreshold = threshold)
+        AppThemeStyle.SIMPLE -> tween(250, easing = Editorial)
     }
 
-    fun navExit(style: AppThemeStyle): ExitTransition = when (style) {
-        AppThemeStyle.EXPRESIVO -> {
-            scaleOut(
-                targetScale = 0.96f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
-            ) + fadeOut(tween(170))
-        }
-        AppThemeStyle.SIMPLE -> {
-            slideOutHorizontally(
-                targetOffsetX = { -(it * 0.06f).toInt() },
-                animationSpec = tween(180, easing = FastOutSlowInEasing)
-            ) + fadeOut(tween(150))
-        }
-        AppThemeStyle.BRUTALISTA -> {
-            fadeOut(tween(65))
-        }
+    /** Small movement: presses, indicators, icon and shape morphs. */
+    fun <T> micro(style: AppThemeStyle, threshold: T? = null): FiniteAnimationSpec<T> = when (style) {
+        AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.62f, stiffness = 520f, visibilityThreshold = threshold)
+        AppThemeStyle.SIMPLE -> tween(200, easing = Editorial)
     }
 
-    fun navPopEnter(style: AppThemeStyle): EnterTransition = when (style) {
-        AppThemeStyle.EXPRESIVO -> {
-            scaleIn(
-                initialScale = 0.95f,
-                animationSpec = spring(dampingRatio = 0.80f, stiffness = 400f)
-            ) + fadeIn(tween(200))
-        }
-        AppThemeStyle.SIMPLE -> {
-            slideInHorizontally(
-                initialOffsetX = { -(it * 0.08f).toInt() },
-                animationSpec = tween(195, easing = FastOutSlowInEasing)
-            ) + fadeIn(tween(180))
-        }
-        AppThemeStyle.BRUTALISTA -> {
-            fadeIn(tween(75))
-        }
+    /** Colour and opacity never overshoot, in either theme. */
+    fun <T> fade(durationMs: Int = 220): FiniteAnimationSpec<T> = tween(durationMs, easing = Editorial)
+
+    /** Releasing a drag must keep the finger's velocity, which a tween would discard. */
+    fun sheetFling(style: AppThemeStyle): AnimationSpec<Float> = when (style) {
+        AppThemeStyle.EXPRESIVO -> expand(style)
+        AppThemeStyle.SIMPLE -> spring(dampingRatio = 1f, stiffness = 520f)
     }
 
-    fun navPopExit(style: AppThemeStyle): ExitTransition = when (style) {
-        AppThemeStyle.EXPRESIVO -> {
-            scaleOut(
-                targetScale = 0.94f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
-            ) + fadeOut(tween(160))
-        }
-        AppThemeStyle.SIMPLE -> {
-            slideOutHorizontally(
-                targetOffsetX = { (it * 0.08f).toInt() },
-                animationSpec = tween(185, easing = FastOutSlowInEasing)
-            ) + fadeOut(tween(150))
-        }
-        AppThemeStyle.BRUTALISTA -> {
-            fadeOut(tween(65))
-        }
+    fun pressedScale(style: AppThemeStyle): Float = when (style) {
+        AppThemeStyle.EXPRESIVO -> 0.94f
+        AppThemeStyle.SIMPLE -> 0.97f
     }
+
+    fun enter(style: AppThemeStyle, forward: Boolean): EnterTransition {
+        val dir = if (forward) 1 else -1
+        val slide = slideInHorizontally(expand(style, IntOffset.VisibilityThreshold)) { (it * 0.20f * dir).toInt() } +
+            fadeIn(fade(220))
+        return if (style == AppThemeStyle.EXPRESIVO) slide + scaleIn(expand(style), initialScale = 0.95f) else slide
+    }
+
+    fun exit(style: AppThemeStyle, forward: Boolean): ExitTransition {
+        val dir = if (forward) -1 else 1
+        return slideOutHorizontally(expand(style, IntOffset.VisibilityThreshold)) { (it * 0.14f * dir).toInt() } +
+            fadeOut(fade(140))
+    }
+
+    fun directional(style: AppThemeStyle, forward: Boolean): ContentTransform =
+        (enter(style, forward) togetherWith exit(style, forward)).using(SizeTransform(clip = false))
+
+    /** Leaving onboarding is an arrival, not one more step sideways. */
+    fun shellEnter(style: AppThemeStyle): EnterTransition =
+        fadeIn(fade(250)) + scaleIn(expand(style), initialScale = 0.96f)
+
+    fun shellExit(): ExitTransition = fadeOut(fade(200)) + scaleOut(fade(200), targetScale = 1.03f)
 }
 
-/**
- * Pure GPU RenderNode tactile response:
- * - EXPRESIVO: tactile spring bounce scale to 0.96f
- * - SIMPLE: crisp editorial contrast & micro-scale (0.988f, alpha 0.86f)
- * - BRUTALISTA: instant mechanical hard-shadow collapse (translates onto its drop shadow)
- */
+fun lerpFloat(start: Float, stop: Float, fraction: Float): Float = start + (stop - start) * fraction
+
+/** Maps [value] inside `from..to` onto `0..1`, clamped. Used to stagger choreography off one progress. */
+fun segment(value: Float, from: Float, to: Float): Float = ((value - from) / (to - from)).coerceIn(0f, 1f)
+
+/** Tactile press response applied on the RenderNode only: no relayout, no redraw of the content. */
 fun Modifier.themedInteractivePress(
     style: AppThemeStyle,
     interactionSource: InteractionSource,
     enabled: Boolean = true,
-    brutalOffset: Dp = 4.dp,
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
-    val active = pressed && enabled
-
-    val progress by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = when (style) {
-            AppThemeStyle.EXPRESIVO -> spring(
-                dampingRatio = 0.58f,
-                stiffness = Spring.StiffnessMedium
-            )
-            AppThemeStyle.SIMPLE -> tween(durationMillis = 120, easing = FastOutSlowInEasing)
-            AppThemeStyle.BRUTALISTA -> tween(durationMillis = 55, easing = LinearOutSlowInEasing)
-        },
-        label = "gpu_press_progress"
+    val progress = animateFloatAsState(
+        targetValue = if (pressed && enabled) 1f else 0f,
+        animationSpec = UnheardMotion.micro(style),
+        label = "press"
     )
+    graphicsLayer {
+        val s = lerpFloat(1f, UnheardMotion.pressedScale(style), progress.value)
+        scaleX = s
+        scaleY = s
+    }
+}
 
-    this.graphicsLayer {
-        when (style) {
-            AppThemeStyle.EXPRESIVO -> {
-                val s = 1f - (0.04f * progress) // 1.0 -> 0.96f
-                scaleX = s
-                scaleY = s
-            }
-            AppThemeStyle.SIMPLE -> {
-                val s = 1f - (0.014f * progress)
-                scaleX = s
-                scaleY = s
-                alpha = 1f - (0.16f * progress)
-            }
-            AppThemeStyle.BRUTALISTA -> {
-                val shift = brutalOffset.toPx() * progress
-                translationX = shift
-                translationY = shift
+// Every frequency multiplied by this clock has at most two decimals, so wrapping at 200π is seamless.
+private const val CLOCK_WRAP = 628.31854f
+
+/**
+ * Seconds clock that only requests frames while [running] and the app is visible.
+ * Read the result inside draw or graphicsLayer blocks, never in composition.
+ */
+@Composable
+fun rememberFrameClock(speed: Float = 1f, running: () -> Boolean): FloatState {
+    val owner = LocalLifecycleOwner.current
+    val clock = remember { mutableFloatStateOf(0f) }
+    val isRunning by rememberUpdatedState(running)
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { isRunning() }.collectLatest { on ->
+                var last = 0L
+                while (on) {
+                    withFrameNanos { now ->
+                        if (last != 0L) {
+                            val dt = (now - last).coerceAtMost(64_000_000L) / 1_000_000_000f
+                            clock.floatValue = (clock.floatValue + dt * speed) % CLOCK_WRAP
+                        }
+                        last = now
+                    }
+                }
             }
         }
     }
+    return clock
+}
+
+/** `elapsedRealtime` sampled four times a second while [running]: enough for progress bars and clocks. */
+@Composable
+fun rememberElapsedTick(running: () -> Boolean): LongState {
+    val owner = LocalLifecycleOwner.current
+    val tick = remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val isRunning by rememberUpdatedState(running)
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { isRunning() }.collectLatest { on ->
+                while (on) {
+                    tick.longValue = SystemClock.elapsedRealtime()
+                    delay(250L)
+                }
+            }
+        }
+    }
+    return tick
 }

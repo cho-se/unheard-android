@@ -5,9 +5,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,14 +29,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.YoutubeCookieBridge
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
@@ -79,7 +75,7 @@ fun YtmLoginWebViewDialog(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = tokens.formatHeading(strings.loginWebViewTitle),
+                        text = strings.loginWebViewTitle,
                         color = tokens.textPrimary,
                         fontFamily = tokens.headingFont,
                         fontWeight = FontWeight.Bold,
@@ -99,14 +95,7 @@ fun YtmLoginWebViewDialog(
                 Box(
                     modifier = Modifier
                         .clip(btnShape)
-                        .background(if (hasAuthSession) Color.White else tokens.disabledFill, btnShape)
-                        .border(
-                            BorderStroke(
-                                1.dp,
-                                if (tokens.style == AppThemeStyle.BRUTALISTA) Color.White else Color.Transparent
-                            ),
-                            btnShape
-                        )
+                        .background(if (hasAuthSession) tokens.primaryFill else tokens.disabledFill, btnShape)
                         .clickable(enabled = latestCookies.isNotBlank()) {
                             val captured = YoutubeCookieBridge.captureFromCookieManager(latestCookies)
                             if (captured.isNotBlank()) {
@@ -116,8 +105,8 @@ fun YtmLoginWebViewDialog(
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = tokens.formatHeading(strings.loginWebViewSaveBtn),
-                        color = if (hasAuthSession) Color.Black else tokens.textSecondary,
+                        text = strings.loginWebViewSaveBtn,
+                        color = if (hasAuthSession) tokens.onPrimaryFill else tokens.textSecondary,
                         fontFamily = tokens.headingFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
@@ -127,7 +116,7 @@ fun YtmLoginWebViewDialog(
 
             if (isLoading) {
                 LinearProgressIndicator(
-                    color = Color.White,
+                    color = tokens.primaryFill,
                     trackColor = tokens.borderSubtle,
                     modifier = Modifier
                         .fillMaxWidth()

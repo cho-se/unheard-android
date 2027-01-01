@@ -1,29 +1,28 @@
 package com.chose.unheard.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,20 +41,21 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.UnheardViewModel
-import com.chose.unheard.ui.components.CheckmarkVector
+import com.chose.unheard.ui.components.AnimatedCheckBadge
 import com.chose.unheard.ui.components.ThemedActionPillButton
-import com.chose.unheard.ui.components.ThemedBackButton
 import com.chose.unheard.ui.components.ThemedCard
+import com.chose.unheard.ui.components.ThemedChip
 import com.chose.unheard.ui.components.ThemedPrimaryButton
 import com.chose.unheard.ui.components.ThemedSecondaryButton
 import com.chose.unheard.ui.components.ThemedTextField
 import com.chose.unheard.ui.components.YtmLoginWebViewDialog
 import com.chose.unheard.ui.theme.LocalUnheardTokens
+import com.chose.unheard.ui.theme.UnheardMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -84,10 +84,8 @@ fun formatUnheardTokenInput(raw: String): String {
 }
 
 /**
- * Screen 4 — Iniciar sesión (based faithfully on Iniciar sesion/{Material, Simple, Neo-brutalista}.jpeg).
- * - Unheard account card: live UNH-XXXX-XXXX verification via Rust unheard-core + quick passwordless registration.
- * - Google / YouTube Music card: "Vamos ↗" button opening integrated WebView -> local encrypted session cookies.
- * - "Continuar" enabled when >= 1 account is connected; "Prefiero no hacerlo" continues without signing in.
+ * Step 4. Connects an Unheard account (live UNH-XXXX-XXXX verification or quick registration) and a
+ * YouTube Music session. Both are optional: "Prefiero no hacerlo" continues without signing in.
  */
 @Composable
 fun LoginScreen(
@@ -153,323 +151,12 @@ fun LoginScreen(
         )
     }
 
-    Column(
-        verticalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.background) // Strictly clean solid background (no shader)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 16.dp)
-    ) {
-        Column {
-            ThemedBackButton(onClick = onBack)
-
-            Spacer(Modifier.height(22.dp))
-
-            Text(
-                text = tokens.formatHeading(strings.loginTitle),
-                style = MaterialTheme.typography.displayMedium,
-                color = tokens.textPrimary,
-            )
-
-            Spacer(Modifier.height(24.dp))
-
-            // Card 1: Unheard Account
-            ThemedCard(
-                contentPadding = PaddingValues(20.dp)
-            ) {
-                Text(
-                    text = tokens.formatHeading(strings.loginUnheardCardTitle),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = tokens.textPrimary,
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                Text(
-                    text = strings.loginUnheardCodeLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textSecondary,
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                ThemedTextField(
-                    value = codeInput,
-                    onValueChange = { raw ->
-                        codeInput = formatUnheardTokenInput(raw)
-                    },
-                    placeholder = strings.loginUnheardCodePlaceholder,
-                    useMonospace = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Characters
-                    ),
-                    trailingContent = {
-                        when {
-                            isVerifyingCode -> {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            unheardUsername.isNotBlank() -> {
-                                CheckmarkVector(color = Color.White, size = 16.dp)
-                            }
-                        }
-                    }
-                )
-
-                if (unheardUsername.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CheckmarkVector(color = Color.White, size = 14.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = String.format(strings.loginUnheardConnectedAs, unheardUsername),
-                            color = Color.White,
-                            fontFamily = tokens.monoFont,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-
-                if (codeError != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = codeError.orEmpty(),
-                        color = Color(0xFFFF8A80),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-
-                if (mintedBackupToken != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(BorderStroke(1.dp, tokens.borderStrong), RoundedCornerShape(tokens.inputRadius))
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            text = strings.loginUnheardNewTokenNotice,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textSecondary,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = mintedBackupToken.orEmpty(),
-                                color = Color.White,
-                                fontFamily = tokens.monoFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                            )
-                            Text(
-                                text = if (copiedToken) strings.loginUnheardCopied else strings.loginUnheardCopyToken,
-                                color = Color.Black,
-                                fontFamily = tokens.headingFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(tokens.buttonRadius))
-                                    .background(Color.White)
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(mintedBackupToken.orEmpty()))
-                                        copiedToken = true
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    text = if (showQuickRegister) "− ${strings.loginUnheardCreateTitle}" else "+ ${strings.loginUnheardCreatePrompt}",
-                    color = tokens.textSecondary,
-                    fontFamily = tokens.bodyFont,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .clickable { showQuickRegister = !showQuickRegister }
-                        .padding(vertical = 4.dp)
-                )
-
-                AnimatedVisibility(visible = showQuickRegister) {
-                    Column(modifier = Modifier.padding(top = 12.dp)) {
-                        ThemedTextField(
-                            value = newUsername,
-                            onValueChange = { raw ->
-                                newUsername = raw.replace("@", "").take(20)
-                                registerError = null
-                            },
-                            placeholder = "@${strings.loginUnheardUsernamePlaceholder}",
-                            useMonospace = true,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = strings.loginUnheardUsernameHint,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textMuted,
-                            fontSize = 12.sp,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
-                        ) {
-                            AVATAR_PRESETS.forEach { (presetKey, symbol) ->
-                                val isPicked = selectedPreset == presetKey
-                                val chipShape = RoundedCornerShape(tokens.buttonRadius)
-                                Box(
-                                    modifier = Modifier
-                                        .clip(chipShape)
-                                        .background(if (isPicked) Color.White else Color.Transparent, chipShape)
-                                        .border(BorderStroke(1.dp, if (isPicked) Color.White else tokens.borderSubtle), chipShape)
-                                        .clickable { selectedPreset = presetKey }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "$symbol $presetKey",
-                                        color = if (isPicked) Color.Black else tokens.textSecondary,
-                                        fontFamily = tokens.monoFont,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Normal,
-                                    )
-                                }
-                            }
-                        }
-
-                        if (registerError != null) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = registerError.orEmpty(),
-                                color = Color(0xFFFF8A80),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-
-                        Spacer(Modifier.height(12.dp))
-
-                        ThemedActionPillButton(
-                            text = if (isCreatingAccount) strings.loginUnheardCreating else strings.loginUnheardCreateBtn,
-                            enabled = !isCreatingAccount && newUsername.trim().length >= 3,
-                            showArrowUpRight = false,
-                            onClick = {
-                                scope.launch {
-                                    isCreatingAccount = true
-                                    registerError = null
-                                    val result = viewModel.createQuickUnheardAccount(
-                                        username = newUsername,
-                                        avatarPreset = selectedPreset
-                                    )
-                                    isCreatingAccount = false
-                                    result.onSuccess { reg ->
-                                        codeInput = reg.token
-                                        mintedBackupToken = reg.token
-                                        copiedToken = false
-                                        showQuickRegister = false
-                                    }.onFailure { err ->
-                                        registerError = when {
-                                            UnheardViewModel.isConflictError(err) -> strings.loginUnheardTakenError
-                                            UnheardViewModel.isInvalidOrUnauthorized(err) -> strings.loginUnheardUsernameHint
-                                            else -> strings.loginUnheardNetworkError
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            // Card 2: Sign in with Google (YouTube Music)
-            ThemedCard(
-                contentPadding = PaddingValues(20.dp)
-            ) {
-                Text(
-                    text = tokens.formatHeading(strings.loginGoogleCardTitle),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = tokens.textPrimary,
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                Text(
-                    text = strings.loginGoogleCardDesc,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textSecondary,
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                Text(
-                    text = strings.loginGooglePrivacyNote,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textMuted,
-                    fontSize = 12.sp,
-                )
-
-                Spacer(Modifier.height(18.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (ytmConnected) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(tokens.buttonRadius))
-                                .border(
-                                    BorderStroke(
-                                        width = if (tokens.style == AppThemeStyle.BRUTALISTA) 2.dp else 1.dp,
-                                        color = Color.White
-                                    ),
-                                    RoundedCornerShape(tokens.buttonRadius)
-                                )
-                                .clickable { showYtmWebView = true }
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                        ) {
-                            CheckmarkVector(color = Color.White, size = 14.dp)
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = tokens.formatHeading(strings.loginGoogleConnectedBadge),
-                                color = Color.White,
-                                fontFamily = tokens.headingFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                            )
-                        }
-                    } else {
-                        ThemedActionPillButton(
-                            text = strings.loginGoogleActionBtn,
-                            onClick = { showYtmWebView = true },
-                            showArrowUpRight = true,
-                        )
-                    }
-                }
-            }
-        }
-
-        Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 24.dp, bottom = 8.dp)
-        ) {
+    OnboardingScaffold(
+        step = 4,
+        title = strings.loginTitle,
+        subtitle = null,
+        onBack = onBack,
+        actions = {
             ThemedPrimaryButton(
                 text = strings.btnContinue,
                 enabled = isAnyAccountConnected,
@@ -480,5 +167,251 @@ fun LoginScreen(
                 onClick = onContinue
             )
         }
+    ) {
+        ThemedCard(selected = unheardUsername.isNotBlank()) {
+            AccountHeader(
+                title = strings.loginUnheardCardTitle,
+                status = if (unheardUsername.isNotBlank()) {
+                    String.format(strings.loginUnheardConnectedAs, unheardUsername)
+                } else {
+                    null
+                }
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = strings.loginUnheardCodeLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.textSecondary,
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            ThemedTextField(
+                value = codeInput,
+                onValueChange = { raw ->
+                    codeInput = formatUnheardTokenInput(raw)
+                },
+                placeholder = strings.loginUnheardCodePlaceholder,
+                useMonospace = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters
+                ),
+                trailingContent = {
+                    if (isVerifyingCode) {
+                        CircularProgressIndicator(
+                            color = tokens.primaryFill,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            )
+
+            if (codeError != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = codeError.orEmpty(),
+                    color = Color(0xFFFF8A80),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+
+            if (mintedBackupToken != null) {
+                Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(BorderStroke(1.dp, tokens.borderStrong), RoundedCornerShape(tokens.inputRadius))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = strings.loginUnheardNewTokenNotice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = mintedBackupToken.orEmpty(),
+                            color = tokens.textPrimary,
+                            fontFamily = tokens.monoFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                        )
+                        Text(
+                            text = if (copiedToken) strings.loginUnheardCopied else strings.loginUnheardCopyToken,
+                            color = tokens.onPrimaryFill,
+                            fontFamily = tokens.headingFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(tokens.buttonRadius))
+                                .background(tokens.primaryFill)
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(mintedBackupToken.orEmpty()))
+                                    copiedToken = true
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = if (showQuickRegister) "− ${strings.loginUnheardCreateTitle}" else "+ ${strings.loginUnheardCreatePrompt}",
+                color = tokens.textSecondary,
+                fontFamily = tokens.bodyFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clickable { showQuickRegister = !showQuickRegister }
+                    .padding(vertical = 12.dp)
+            )
+
+            AnimatedVisibility(visible = showQuickRegister) {
+                Column(modifier = Modifier.padding(top = 12.dp)) {
+                    ThemedTextField(
+                        value = newUsername,
+                        onValueChange = { raw ->
+                            newUsername = raw.replace("@", "").take(20)
+                            registerError = null
+                        },
+                        placeholder = "@${strings.loginUnheardUsernamePlaceholder}",
+                        useMonospace = true,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = strings.loginUnheardUsernameHint,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textMuted,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        AVATAR_PRESETS.forEach { (presetKey, symbol) ->
+                            ThemedChip(
+                                text = "$symbol $presetKey",
+                                selected = selectedPreset == presetKey,
+                                onClick = { selectedPreset = presetKey }
+                            )
+                        }
+                    }
+
+                    if (registerError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = registerError.orEmpty(),
+                            color = Color(0xFFFF8A80),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    ThemedActionPillButton(
+                        text = if (isCreatingAccount) strings.loginUnheardCreating else strings.loginUnheardCreateBtn,
+                        enabled = !isCreatingAccount && newUsername.trim().length >= 3,
+                        showArrowUpRight = false,
+                        onClick = {
+                            scope.launch {
+                                isCreatingAccount = true
+                                registerError = null
+                                val result = viewModel.createQuickUnheardAccount(
+                                    username = newUsername,
+                                    avatarPreset = selectedPreset
+                                )
+                                isCreatingAccount = false
+                                result.onSuccess { reg ->
+                                    codeInput = reg.token
+                                    mintedBackupToken = reg.token
+                                    copiedToken = false
+                                    showQuickRegister = false
+                                }.onFailure { err ->
+                                    registerError = when {
+                                        UnheardViewModel.isConflictError(err) -> strings.loginUnheardTakenError
+                                        UnheardViewModel.isInvalidOrUnauthorized(err) -> strings.loginUnheardUsernameHint
+                                        else -> strings.loginUnheardNetworkError
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        ThemedCard(selected = ytmConnected) {
+            AccountHeader(
+                title = strings.loginGoogleCardTitle,
+                status = if (ytmConnected) strings.loginGoogleConnectedBadge else null
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = strings.loginGoogleCardDesc,
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.textSecondary,
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = strings.loginGooglePrivacyNote,
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.textMuted,
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // Stays available once connected, to sign in again with another account.
+            ThemedActionPillButton(
+                text = strings.loginGoogleActionBtn,
+                onClick = { showYtmWebView = true },
+                showArrowUpRight = true,
+            )
+        }
+    }
+}
+
+/** Card title plus the live state of its account: the badge draws its check the moment it connects. */
+@Composable
+private fun AccountHeader(title: String, status: String?) {
+    val tokens = LocalUnheardTokens.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
+            AnimatedVisibility(
+                visible = status != null,
+                enter = expandVertically(UnheardMotion.expand(tokens.style, IntSize.VisibilityThreshold)) +
+                    fadeIn(UnheardMotion.fade()),
+                exit = shrinkVertically(UnheardMotion.expand(tokens.style, IntSize.VisibilityThreshold)) +
+                    fadeOut(UnheardMotion.fade(140))
+            ) {
+                Text(
+                    text = status.orEmpty(),
+                    color = tokens.primaryFill,
+                    fontFamily = tokens.monoFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        AnimatedCheckBadge(checked = status != null, size = 34.dp)
     }
 }

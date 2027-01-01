@@ -1,18 +1,13 @@
 package com.chose.unheard.ui.screens
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,9 +16,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,15 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.R
@@ -47,16 +38,22 @@ import com.chose.unheard.data.AppLanguage
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.i18n.HERO_CAROUSEL_WORDS
 import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.ui.components.SlidingSegmentedControl
+import com.chose.unheard.ui.components.ThemedPrimaryButton
+import com.chose.unheard.ui.components.ThemedSecondaryButton
+import com.chose.unheard.ui.components.verticalEdgeFade
 import com.chose.unheard.ui.theme.AlbertSansFamily
+import com.chose.unheard.ui.theme.LocalUnheardTokens
+import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.sansFamilyForLanguage
 import com.chose.unheard.ui.theme.sansFamilyForText
-import com.chose.unheard.ui.theme.themedInteractivePress
+import com.chose.unheard.ui.theme.segment
+import com.chose.unheard.ui.theme.tokensForStyle
 import kotlinx.coroutines.delay
 
-/**
- * Screen 1 — Inicio (based faithfully on Inicio.jpeg, strictly Simple style).
- * Uses a zero-recomposition GPU graphicsLayer dual-slot vertical carousel for 60fps fluidity on Moto G04s.
- */
+private const val INTRO_MS = 1100
+
+/** Step 1, always in Simple on pure black with no shader, whatever theme is stored. */
 @Composable
 fun WelcomeScreen(
     activeLanguage: AppLanguage,
@@ -64,222 +61,155 @@ fun WelcomeScreen(
     onStartClick: () -> Unit,
     onSkipClick: () -> Unit,
 ) {
-    val strings = LocalStrings.current
-    val baseFont = sansFamilyForLanguage(activeLanguage)
-    val density = LocalDensity.current
-    val slotHeightPx = with(density) { 38.dp.toPx() }
-
-    val cycleList = remember { HERO_CAROUSEL_WORDS.dropLast(1) } // ["Todos", "Everyone", "Semua", "Каждого"]
-    var currentIdx by remember { mutableIntStateOf(0) }
-    var incomingIdx by remember { mutableIntStateOf(1) }
-    val dropProgress = remember { Animatable(0f) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(2050L)
-            val next = (currentIdx + 1) % cycleList.size
-            incomingIdx = next
-            dropProgress.snapTo(0f)
-            dropProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
-            )
-            currentIdx = next
-            dropProgress.snapTo(0f)
+    CompositionLocalProvider(
+        LocalUnheardTokens provides remember(activeLanguage) {
+            tokensForStyle(AppThemeStyle.SIMPLE, activeLanguage)
         }
-    }
-
-    val startInteraction = remember { MutableInteractionSource() }
-    val skipInteraction = remember { MutableInteractionSource() }
-
-    Column(
-        verticalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black) // Pure static #000000, zero shader
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 18.dp)
     ) {
-        // Top-right discreet language switcher
-        Row(
-            horizontalArrangement = Arrangement.End,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            DiscreetLanguageSelector(
-                activeLanguage = activeLanguage,
-                onSelectLanguage = onSelectLanguage
-            )
-        }
-
-        // Center Hero matching Inicio.jpeg
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Unheard",
-                    color = Color.White,
-                    fontFamily = AlbertSansFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 42.sp,
-                    letterSpacing = (-1.0).sp,
-                )
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = strings.sloganPrefix,
-                    color = Color.White,
-                    fontFamily = baseFont,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 27.sp,
-                    lineHeight = 33.sp,
-                )
-
-                // Pure GPU graphicsLayer top-to-bottom falling word carousel (0 layout invalidations)
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .clipToBounds()
-                ) {
-                    val activeWord = cycleList[currentIdx]
-                    val nextWord = cycleList[incomingIdx]
-
-                    Text(
-                        text = activeWord,
-                        color = Color.White,
-                        fontFamily = sansFamilyForText(activeWord, activeLanguage),
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 27.sp,
-                        lineHeight = 33.sp,
-                        modifier = Modifier.graphicsLayer {
-                            val p = dropProgress.value
-                            translationY = p * slotHeightPx
-                            alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
-                        }
-                    )
-
-                    Text(
-                        text = nextWord,
-                        color = Color.White,
-                        fontFamily = sansFamilyForText(nextWord, activeLanguage),
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 27.sp,
-                        lineHeight = 33.sp,
-                        modifier = Modifier.graphicsLayer {
-                            val p = dropProgress.value
-                            translationY = (p - 1f) * slotHeightPx
-                            alpha = (p * 1.15f).coerceIn(0f, 1f)
-                        }
-                    )
-                }
-            }
-
-            Image(
-                painter = painterResource(id = R.drawable.ic_unheard_guitar),
-                contentDescription = "Unheard",
-                colorFilter = ColorFilter.tint(Color.White),
-                modifier = Modifier.size(164.dp)
-            )
-        }
-
-        // Bottom CTAs strictly in Simple style (Inicio.jpeg)
-        Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .themedInteractivePress(AppThemeStyle.SIMPLE, startInteraction)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White)
-                    .clickable(
-                        interactionSource = startInteraction,
-                        indication = null,
-                        onClick = onStartClick
-                    )
-                    .padding(horizontal = 24.dp)
-            ) {
-                Text(
-                    text = strings.btnStart,
-                    color = Color.Black,
-                    fontFamily = baseFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    textAlign = TextAlign.Center,
-                )
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .themedInteractivePress(AppThemeStyle.SIMPLE, skipInteraction)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black)
-                    .border(BorderStroke(1.25.dp, Color.White), RoundedCornerShape(999.dp))
-                    .clickable(
-                        interactionSource = skipInteraction,
-                        indication = null,
-                        onClick = onSkipClick
-                    )
-                    .padding(horizontal = 24.dp)
-            ) {
-                Text(
-                    text = strings.btnSkipSetup,
-                    color = Color.White,
-                    fontFamily = baseFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
+        WelcomeContent(activeLanguage, onSelectLanguage, onStartClick, onSkipClick)
     }
 }
 
 @Composable
-private fun DiscreetLanguageSelector(
+private fun WelcomeContent(
     activeLanguage: AppLanguage,
     onSelectLanguage: (AppLanguage) -> Unit,
+    onStartClick: () -> Unit,
+    onSkipClick: () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    val strings = LocalStrings.current
+    val baseFont = sansFamilyForLanguage(activeLanguage)
+
+    // One linear timeline; every element takes its own eased window out of it.
+    val intro = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { intro.animateTo(1f, tween(INTRO_MS, easing = LinearEasing)) }
+    fun Modifier.entrance(from: Float, riseDp: Int = 22): Modifier = graphicsLayer {
+        val t = UnheardMotion.Editorial.transform(segment(intro.value, from, (from + 0.5f).coerceAtMost(1f)))
+        alpha = t
+        translationY = (1f - t) * riseDp.dp.toPx()
+    }
+
+    Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .border(BorderStroke(1.dp, Color(0xFF262629)), RoundedCornerShape(999.dp))
-            .background(Color(0xFF0A0A0C))
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp)
     ) {
-        AppLanguage.entries.forEach { lang ->
-            val isSelected = lang == activeLanguage
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (isSelected) Color.White else Color.Transparent)
-                    .clickable { onSelectLanguage(lang) }
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = lang.badge,
-                    color = if (isSelected) Color.Black else Color(0xFF8E8E95),
-                    fontFamily = AlbertSansFamily,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    letterSpacing = 0.4.sp,
-                )
-            }
+        SlidingSegmentedControl(
+            labels = AppLanguage.entries.map { it.badge },
+            selectedIndex = activeLanguage.ordinal,
+            onSelect = { onSelectLanguage(AppLanguage.entries[it]) },
+            height = 40.dp,
+            fontSize = 12,
+            modifier = Modifier
+                .padding(top = 12.dp)
+                .align(Alignment.End)
+                .width(216.dp)
+                .entrance(from = 0.40f, riseDp = 0)
+        )
+
+        Spacer(Modifier.weight(1f))
+
+        Image(
+            painter = painterResource(id = R.drawable.ic_unheard_guitar),
+            contentDescription = null,
+            modifier = Modifier
+                .size(176.dp)
+                .graphicsLayer {
+                    val t = UnheardMotion.Editorial.transform(segment(intro.value, 0f, 0.75f))
+                    alpha = segment(intro.value, 0f, 0.25f)
+                    rotationZ = -38f * (1f - t)
+                    val s = 0.82f + 0.18f * t
+                    scaleX = s
+                    scaleY = s
+                }
+        )
+
+        Spacer(Modifier.height(28.dp))
+
+        Text(
+            text = "Unheard",
+            color = Color.White,
+            fontFamily = AlbertSansFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 64.sp,
+            lineHeight = 66.sp,
+            letterSpacing = (-2.6).sp,
+            maxLines = 1,
+            modifier = Modifier.entrance(from = 0.16f)
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        Column(modifier = Modifier.entrance(from = 0.28f)) {
+            Text(
+                text = strings.sloganPrefix,
+                color = LocalUnheardTokens.current.textSecondary,
+                fontFamily = baseFont,
+                fontWeight = FontWeight.Normal,
+                fontSize = 30.sp,
+                lineHeight = 36.sp,
+                letterSpacing = (-0.6).sp,
+            )
+            SloganCarousel(activeLanguage)
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .entrance(from = 0.5f)
+                .padding(bottom = 16.dp)
+        ) {
+            ThemedPrimaryButton(text = strings.btnStart, onClick = onStartClick)
+            ThemedSecondaryButton(text = strings.btnSkipSetup, onClick = onSkipClick)
         }
     }
+}
+
+/** Last word of the slogan: each language falls in from above while the previous one leaves below. */
+@Composable
+private fun SloganCarousel(activeLanguage: AppLanguage) {
+    val words = remember { HERO_CAROUSEL_WORDS.distinct() }
+    var index by remember { mutableIntStateOf(0) }
+    val fall = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_900L)
+            fall.animateTo(1f, tween(620, easing = UnheardMotion.Editorial))
+            index = (index + 1) % words.size
+            fall.snapTo(0f)
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .verticalEdgeFade(top = 12.dp, bottom = 12.dp)
+    ) {
+        CarouselWord(words[index], activeLanguage) { fall.value }
+        CarouselWord(words[(index + 1) % words.size], activeLanguage) { fall.value - 1f }
+    }
+}
+
+@Composable
+private fun CarouselWord(word: String, activeLanguage: AppLanguage, position: () -> Float) {
+    Text(
+        text = word,
+        color = Color.White,
+        fontFamily = sansFamilyForText(word, activeLanguage),
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.6).sp,
+        maxLines = 1,
+        modifier = Modifier.graphicsLayer { translationY = position() * 56.dp.toPx() }
+    )
 }

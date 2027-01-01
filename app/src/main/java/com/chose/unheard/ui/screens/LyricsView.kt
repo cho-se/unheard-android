@@ -2,6 +2,8 @@ package com.chose.unheard.ui.screens
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,7 +12,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,11 +40,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -53,25 +54,24 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import com.chose.unheard.core.LrcLine
 import com.chose.unheard.core.LrcWord
 import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.LyricSyncKind
-import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.i18n.UnheardStrings
 import com.chose.unheard.playback.PlaybackUiState
 import com.chose.unheard.ui.LyricsUiState
-import com.chose.unheard.ui.components.brutalistHardShadow
+import com.chose.unheard.ui.components.verticalEdgeFade
 import com.chose.unheard.ui.theme.LocalUnheardTokens
-import kotlinx.coroutines.launch
+import com.chose.unheard.ui.theme.UnheardMotion
+import com.chose.unheard.ui.theme.lerpFloat
+import com.chose.unheard.ui.theme.rememberFrameClock
+import kotlinx.coroutines.delay
 
 private fun binarySearchActiveLine(lines: List<LrcLine>, timeSec: Double): Int {
     if (lines.isEmpty()) return -1
@@ -120,7 +120,7 @@ private fun clusterSyllableWords(words: List<LrcWord>): List<List<LrcWord>> {
 @Composable
 fun LyricsView(
     lyricsState: LyricsUiState,
-    playbackState: PlaybackUiState,
+    livePlayback: () -> PlaybackUiState,
     onSeekToMs: (Long) -> Unit,
     onToggleVote: () -> Unit,
     onSelectProvider: (LyricSourceProvider) -> Unit,
@@ -129,30 +129,16 @@ fun LyricsView(
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
     val haptics = LocalHapticFeedback.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     var showProviderPicker by remember(lyricsState.trackId) { mutableStateOf(false) }
 
-    // 60fps interpolated clock suspended automatically when app is backgrounded
-    var liveTimeSec by remember { mutableDoubleStateOf(playbackState.interpolatedPositionSec()) }
-    LaunchedEffect(
-        lifecycleOwner,
-        playbackState.isPlaying,
-        playbackState.isBuffering,
-        playbackState.positionMs,
-        playbackState.positionAnchorElapsedMs
-    ) {
-        liveTimeSec = playbackState.interpolatedPositionSec()
-        if (!playbackState.isPlaying || playbackState.isBuffering) return@LaunchedEffect
-
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                withFrameNanos {
-                    liveTimeSec = playbackState.interpolatedPositionSec(SystemClock.elapsedRealtime())
-                }
-            }
+    // Advances only while audio plays. Read it from draw blocks or derived state, never in composition.
+    val frame = rememberFrameClock { livePlayback().let { it.isPlaying && !it.isBuffering } }
+    val liveTimeSec = remember(livePlayback) {
+        {
+            frame.floatValue
+            livePlayback().interpolatedPositionSec(SystemClock.elapsedRealtime())
         }
     }
 
@@ -185,7 +171,7 @@ fun LyricsView(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = tokens.formatHeading(strings.lyricsEmptyTitle),
+                    text = strings.lyricsEmptyTitle,
                     style = MaterialTheme.typography.titleLarge,
                     color = tokens.textPrimary,
                     textAlign = TextAlign.Center,
@@ -216,42 +202,41 @@ fun LyricsView(
 
     val activeIndex by remember(lines, isSynced) {
         derivedStateOf {
-            if (isSynced) binarySearchActiveLine(lines, liveTimeSec) else -1
+            if (isSynced) binarySearchActiveLine(lines, liveTimeSec()) else -1
         }
     }
 
-    var manualPauseUntilMs by remember { mutableLongStateOf(0L) }
-    var programmaticScrolling by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && SystemClock.elapsedRealtime() > programmaticScrolling) {
-            manualPauseUntilMs = SystemClock.elapsedRealtime() + 4_500L
+    // A finger on the list wins at once: the drag cancels the running scroll and holds auto-scroll off.
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    var autoScrollPaused by remember(doc.trackId, doc.provider) { mutableStateOf(false) }
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            autoScrollPaused = true
+        } else if (autoScrollPaused) {
+            delay(4_000L)
+            autoScrollPaused = false
         }
     }
 
-    val isAutoScrollPaused by remember {
-        derivedStateOf {
-            isSynced && manualPauseUntilMs > SystemClock.elapsedRealtime()
+    var hasAnchored by remember(doc.trackId, doc.provider) { mutableStateOf(false) }
+    LaunchedEffect(activeIndex, autoScrollPaused, doc.provider) {
+        if (!isSynced || activeIndex < 0 || autoScrollPaused) return@LaunchedEffect
+        if (!hasAnchored) withFrameNanos { } // the first layout must exist before measuring against it
+        val layout = listState.layoutInfo
+        val focusLine = (layout.viewportSize.height * 0.30f).toInt()
+        val visible = layout.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+        when {
+            !hasAnchored -> listState.scrollToItem(activeIndex, -focusLine + layout.beforeContentPadding)
+            visible != null -> listState.animateScrollBy(
+                value = (visible.offset + layout.beforeContentPadding - focusLine).toFloat(),
+                animationSpec = tween(520, easing = UnheardMotion.Editorial)
+            )
+            else -> listState.animateScrollToItem(activeIndex, -focusLine + layout.beforeContentPadding)
         }
+        hasAnchored = true
     }
 
-    LaunchedEffect(activeIndex, doc.provider) {
-        if (!isSynced || activeIndex < 0) return@LaunchedEffect
-        val now = SystemClock.elapsedRealtime()
-        if (now < manualPauseUntilMs) return@LaunchedEffect
-        programmaticScrolling = now + 600L
-        val targetItem = (activeIndex - 1).coerceAtLeast(0)
-        runCatching { listState.animateScrollToItem(targetItem) }
-    }
-
-    val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
-    val pillShape = RoundedCornerShape(
-        when (tokens.style) {
-            AppThemeStyle.EXPRESIVO -> 999.dp
-            AppThemeStyle.SIMPLE -> 8.dp
-            AppThemeStyle.BRUTALISTA -> 0.dp
-        }
-    )
+    val pillShape = RoundedCornerShape(if (tokens.isExpressive) 999.dp else 10.dp)
 
     val syncBadgeText = buildString {
         append(doc.providerName)
@@ -282,21 +267,16 @@ fun LyricsView(
                         .clip(pillShape)
                         .background(
                             color = when {
-                                showProviderPicker && isBrutal -> Color.White
                                 showProviderPicker -> Color.White.copy(alpha = 0.14f)
-                                tokens.style == AppThemeStyle.EXPRESIVO -> Color.White.copy(alpha = 0.07f)
+                                tokens.isExpressive -> Color.White.copy(alpha = 0.07f)
                                 else -> Color.Transparent
                             },
                             shape = pillShape
                         )
                         .border(
                             BorderStroke(
-                                width = if (isBrutal) 1.6.dp else 1.dp,
-                                color = when {
-                                    isBrutal -> Color.White
-                                    hasMultipleProviders -> tokens.borderStrong
-                                    else -> tokens.borderSubtle
-                                }
+                                width = 0.75.dp,
+                                color = Color.White.copy(alpha = if (hasMultipleProviders) 0.45f else 0.16f)
                             ),
                             pillShape
                         )
@@ -314,7 +294,7 @@ fun LyricsView(
                 ) {
                     Text(
                         text = syncBadgeText,
-                        color = if (showProviderPicker && isBrutal) Color.Black else tokens.textSecondary,
+                        color = tokens.textSecondary,
                         fontFamily = tokens.monoFont,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
@@ -328,12 +308,11 @@ fun LyricsView(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .brutalistHardShadow(enabled = isBrutal, shadowColor = Color.White, offset = 2.dp)
                             .clip(pillShape)
                             .background(if (doc.userVoted) Color.White else Color.Transparent, pillShape)
                             .border(
                                 BorderStroke(
-                                    width = if (isBrutal) 2.dp else 1.dp,
+                                    width = 1.dp,
                                     color = if (doc.userVoted) Color.White else tokens.borderStrong
                                 ),
                                 pillShape
@@ -379,14 +358,14 @@ fun LyricsView(
                                 )
                                 .border(
                                     BorderStroke(
-                                        width = if (isBrutal) 1.8.dp else 1.dp,
+                                        width = 1.dp,
                                         color = if (selected) Color.White else tokens.borderStrong
                                     ),
                                     pillShape
                                 )
                                 .clickable {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    manualPauseUntilMs = 0L
+                                    autoScrollPaused = false
                                     onSelectProvider(alt.provider)
                                     showProviderPicker = false
                                 }
@@ -418,12 +397,14 @@ fun LyricsView(
             LazyColumn(
                 state = listState,
                 contentPadding = if (isSynced) {
-                    PaddingValues(horizontal = 22.dp, vertical = 40.dp)
+                    PaddingValues(start = 24.dp, end = 24.dp, top = 48.dp, bottom = 260.dp)
                 } else {
                     PaddingValues(horizontal = 26.dp, vertical = 26.dp)
                 },
-                verticalArrangement = Arrangement.spacedBy(if (isSynced) 18.dp else 13.dp),
-                modifier = Modifier.fillMaxSize()
+                verticalArrangement = Arrangement.spacedBy(if (isSynced) 20.dp else 13.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalEdgeFade(top = 44.dp, bottom = 88.dp)
             ) {
                 itemsIndexed(
                     items = lines,
@@ -440,9 +421,9 @@ fun LyricsView(
                                 words = line.words,
                                 isCurrentLine = isCurrent,
                                 isPastLine = isPast,
-                                liveTimeProvider = { liveTimeSec },
+                                liveTimeProvider = liveTimeSec,
                                 onWordTap = { word ->
-                                    manualPauseUntilMs = 0L
+                                    autoScrollPaused = false
                                     onSeekToMs((word.startTimeSec * 1000.0).toLong())
                                 }
                             )
@@ -454,7 +435,7 @@ fun LyricsView(
                                 isClickable = line.timeSec != null,
                                 onClick = {
                                     line.timeSec?.let { sec ->
-                                        manualPauseUntilMs = 0L
+                                        autoScrollPaused = false
                                         onSeekToMs((sec * 1000.0).toLong())
                                     }
                                 }
@@ -465,27 +446,20 @@ fun LyricsView(
             }
         }
 
-        if (isAutoScrollPaused && activeIndex >= 0) {
+        if (isSynced && autoScrollPaused && activeIndex >= 0) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 20.dp, bottom = 16.dp)
                     .clip(pillShape)
                     .background(Color.White, pillShape)
-                    .border(BorderStroke(if (isBrutal) 2.dp else 0.dp, Color.Black), pillShape)
                     .clickable {
-                        manualPauseUntilMs = 0L
-                        scope.launch {
-                            programmaticScrolling = SystemClock.elapsedRealtime() + 600L
-                            runCatching {
-                                listState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
-                            }
-                        }
+                        autoScrollPaused = false
                     }
                     .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 Text(
-                    text = tokens.formatHeading(strings.lyricsResumeSync),
+                    text = strings.lyricsResumeSync,
                     color = Color.Black,
                     fontFamily = tokens.headingFont,
                     fontWeight = FontWeight.Bold,
@@ -504,11 +478,6 @@ private fun StaticLyricRow(text: String) {
         Spacer(Modifier.height(10.dp))
         return
     }
-    val align = if (tokens.style == AppThemeStyle.BRUTALISTA) {
-        TextAlign.Start
-    } else {
-        TextAlign.Center
-    }
     Text(
         text = trimmed,
         color = Color.White.copy(alpha = 0.90f),
@@ -516,9 +485,28 @@ private fun StaticLyricRow(text: String) {
         fontWeight = FontWeight.Medium,
         fontSize = 18.sp,
         lineHeight = 27.sp,
-        textAlign = align,
+        textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+/** Focus of a line by scale and opacity only: blurring each row would stall the Unisoc T606 GPU. */
+@Composable
+private fun Modifier.lyricFocus(isCurrentLine: Boolean, isPastLine: Boolean): Modifier {
+    val style = LocalUnheardTokens.current.style
+    val focus = animateFloatAsState(
+        targetValue = if (isCurrentLine) 1f else 0f,
+        animationSpec = UnheardMotion.expand(style),
+        label = "lyric_focus"
+    )
+    val restAlpha = if (isPastLine) 0.30f else 0.42f
+    return graphicsLayer {
+        alpha = lerpFloat(restAlpha, 1f, focus.value).coerceIn(0f, 1f)
+        val s = lerpFloat(0.94f, 1f, focus.value)
+        scaleX = s
+        scaleY = s
+        transformOrigin = TransformOrigin(0f, 0.5f)
+    }
 }
 
 @Composable
@@ -536,22 +524,12 @@ private fun StandardLyricRow(
         text = display,
         color = Color.White,
         fontFamily = tokens.headingFont,
-        fontWeight = if (isCurrentLine) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 24.sp,
-        lineHeight = 31.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = if (tokens.isExpressive) 28.sp else 24.sp,
+        lineHeight = if (tokens.isExpressive) 35.sp else 31.sp,
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                alpha = when {
-                    isCurrentLine -> 1f
-                    isPastLine -> 0.30f
-                    else -> 0.38f
-                }
-                val s = if (isCurrentLine) 1f else 0.96f
-                scaleX = s
-                scaleY = s
-                transformOrigin = TransformOrigin(0f, 0.5f)
-            }
+            .lyricFocus(isCurrentLine, isPastLine)
             .let { mod ->
                 if (isClickable) mod.clickable(onClick = onClick) else mod
             }
@@ -575,13 +553,7 @@ private fun WordByWordLyricRow(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                val s = if (isCurrentLine) 1f else 0.96f
-                scaleX = s
-                scaleY = s
-                alpha = if (isCurrentLine) 1f else if (isPastLine) 0.30f else 0.38f
-                transformOrigin = TransformOrigin(0f, 0.5f)
-            }
+            .lyricFocus(isCurrentLine, isPastLine)
     ) {
         clusters.forEachIndexed { clusterIdx, cluster ->
             val isLastCluster = clusterIdx == clusters.lastIndex
@@ -633,8 +605,8 @@ private fun WordSweepToken(
             color = Color.White.copy(alpha = if (isCurrentLine) 0.34f else 0.85f),
             fontFamily = tokens.headingFont,
             fontWeight = FontWeight.Bold,
-            fontSize = 24.sp,
-            lineHeight = 32.sp,
+            fontSize = if (tokens.isExpressive) 28.sp else 24.sp,
+            lineHeight = if (tokens.isExpressive) 36.sp else 32.sp,
         )
 
         if (isCurrentLine) {
@@ -643,8 +615,8 @@ private fun WordSweepToken(
                 color = Color.White,
                 fontFamily = tokens.headingFont,
                 fontWeight = FontWeight.Bold,
-                fontSize = 24.sp,
-                lineHeight = 32.sp,
+                fontSize = if (tokens.isExpressive) 28.sp else 24.sp,
+                lineHeight = if (tokens.isExpressive) 36.sp else 32.sp,
                 modifier = Modifier.drawWithContent {
                     val now = liveTimeProvider()
                     val span = (word.endTimeSec - word.startTimeSec).coerceAtLeast(0.05)

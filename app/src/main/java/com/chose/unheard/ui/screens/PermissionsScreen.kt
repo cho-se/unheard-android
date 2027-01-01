@@ -11,29 +11,19 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,30 +34,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.i18n.LocalStrings
-import com.chose.unheard.ui.components.ArrowUpRightVector
-import com.chose.unheard.ui.components.CheckmarkVector
-import com.chose.unheard.ui.components.ThemedBackButton
+import com.chose.unheard.ui.components.AnimatedCheckBadge
 import com.chose.unheard.ui.components.ThemedCard
 import com.chose.unheard.ui.components.ThemedPrimaryButton
 import com.chose.unheard.ui.components.ThemedSecondaryButton
-import com.chose.unheard.ui.components.ThemedSectionBadge
-import com.chose.unheard.ui.components.brutalistHardShadow
+import com.chose.unheard.ui.components.themedSurface
 import com.chose.unheard.ui.theme.LocalUnheardTokens
+import com.chose.unheard.ui.theme.UnheardMotion
 
 private fun checkBatteryUnrestricted(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
@@ -115,8 +103,7 @@ private fun openAppNotificationSettings(context: Context) {
 }
 
 /**
- * Screen 3 — Permisos de Android (based faithfully on Permisos/{Material, Simple, Neo-brutalista}.jpeg).
- * Requests ONLY real streaming permissions (NO local audio storage):
+ * Step 3. Asks only for what streaming needs, never for local audio storage:
  * - Unrestricted background playback (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
  * - Media notifications (POST_NOTIFICATIONS on Android 13+)
  */
@@ -127,7 +114,6 @@ fun PermissionsScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
 
     var batteryGranted by remember { mutableStateOf(checkBatteryUnrestricted(context)) }
@@ -155,192 +141,102 @@ fun PermissionsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    Column(
-        verticalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.background) // Strictly clean solid background (no shader)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 16.dp)
+    OnboardingScaffold(
+        step = 3,
+        title = strings.permsTitle,
+        subtitle = "${strings.permsSubtitleLine1}\n${strings.permsSubtitleLine2}",
+        onBack = onBack,
+        actions = {
+            ThemedPrimaryButton(text = strings.btnContinue, onClick = onContinue)
+            ThemedSecondaryButton(text = strings.btnConfigureLater, onClick = onContinue)
+        }
     ) {
-        Column {
-            ThemedBackButton(onClick = onBack)
-
-            Spacer(Modifier.height(20.dp))
-
-            Text(
-                text = tokens.formatHeading(strings.permsTitle),
-                style = MaterialTheme.typography.displayMedium,
-                color = tokens.textPrimary,
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "${strings.permsSubtitleLine1}\n${strings.permsSubtitleLine2}",
-                style = MaterialTheme.typography.bodyLarge,
-                color = tokens.textSecondary,
-            )
-
-            Spacer(Modifier.height(26.dp))
-
-            ThemedCard(
-                selected = tokens.style == AppThemeStyle.SIMPLE,
-                contentPadding = PaddingValues(20.dp)
-            ) {
-                ThemedSectionBadge(text = strings.permsSectionEssential)
-
-                Spacer(Modifier.height(16.dp))
-
-                PermissionActionRow(
-                    title = strings.permBatteryTitle,
-                    subtitle = strings.permBatteryDesc,
-                    isGranted = batteryGranted,
-                    iconType = PermissionGlyphType.MUSIC_NOTE,
-                    onClick = {
-                        if (!batteryGranted) {
-                            launchBatteryOptimizationDialog(context)
-                        }
-                    }
-                )
-
-                Spacer(Modifier.height(18.dp))
-
-                HorizontalDivider(
-                    thickness = if (tokens.style == AppThemeStyle.BRUTALISTA) 2.dp else 1.dp,
-                    color = if (tokens.style == AppThemeStyle.BRUTALISTA) Color.White else tokens.borderSubtle
-                )
-
-                Spacer(Modifier.height(18.dp))
-
-                ThemedSectionBadge(text = strings.permsSectionOptional)
-
-                Spacer(Modifier.height(16.dp))
-
-                PermissionActionRow(
-                    title = strings.permNotificationsTitle,
-                    subtitle = strings.permNotificationsDesc,
-                    isGranted = notificationsGranted,
-                    iconType = PermissionGlyphType.BELL,
-                    onClick = {
-                        if (!notificationsGranted) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotifOnce) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                openAppNotificationSettings(context)
-                            }
-                        }
-                    }
-                )
+        PermissionCard(
+            tag = strings.permsSectionEssential,
+            title = strings.permBatteryTitle,
+            subtitle = strings.permBatteryDesc,
+            grantedLabel = strings.permGrantedBadge,
+            isGranted = batteryGranted,
+            glyph = { MusicNoteVector(color = it) },
+            onClick = {
+                if (!batteryGranted) {
+                    launchBatteryOptimizationDialog(context)
+                }
             }
-        }
+        )
 
-        Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 28.dp, bottom = 8.dp)
-        ) {
-            ThemedPrimaryButton(
-                text = strings.btnContinue,
-                onClick = onContinue
-            )
-            ThemedSecondaryButton(
-                text = strings.btnConfigureLater,
-                onClick = onContinue
-            )
-        }
+        Spacer(Modifier.height(12.dp))
+
+        PermissionCard(
+            tag = strings.permsSectionOptional,
+            title = strings.permNotificationsTitle,
+            subtitle = strings.permNotificationsDesc,
+            grantedLabel = strings.permGrantedBadge,
+            isGranted = notificationsGranted,
+            glyph = { BellVector(color = it) },
+            onClick = {
+                if (!notificationsGranted) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotifOnce) {
+                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        openAppNotificationSettings(context)
+                    }
+                }
+            }
+        )
     }
 }
 
-private enum class PermissionGlyphType {
-    MUSIC_NOTE,
-    BELL,
-}
-
+/** One permission per card. Granting it lights the card, draws the check and swaps the tag. */
 @Composable
-private fun PermissionActionRow(
+private fun PermissionCard(
+    tag: String,
     title: String,
     subtitle: String,
+    grantedLabel: String,
     isGranted: Boolean,
-    iconType: PermissionGlyphType,
+    glyph: @Composable (Color) -> Unit,
     onClick: () -> Unit,
 ) {
     val tokens = LocalUnheardTokens.current
-    val isBrutal = tokens.style == AppThemeStyle.BRUTALISTA
-    val showLeadingIcon = tokens.style != AppThemeStyle.SIMPLE
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
-    ) {
-        if (showLeadingIcon) {
-            when (iconType) {
-                PermissionGlyphType.MUSIC_NOTE -> MusicNoteVector(color = tokens.textSecondary)
-                PermissionGlyphType.BELL -> BellVector(color = tokens.textSecondary)
+    ThemedCard(selected = isGranted, onClick = onClick, contentPadding = PaddingValues(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(52.dp)
+                    .themedSurface(
+                        fill = if (isGranted) tokens.primaryFill else tokens.secondaryFill,
+                        // Circle while pending, squircle once granted.
+                        radius = if (!tokens.isExpressive) 12.dp else if (isGranted) 16.dp else 26.dp
+                    )
+            ) {
+                glyph(if (isGranted) tokens.onPrimaryFill else tokens.textPrimary)
             }
             Spacer(Modifier.width(14.dp))
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp)
-        ) {
-            Text(
-                text = tokens.formatHeading(title),
-                style = MaterialTheme.typography.titleLarge,
-                color = tokens.textPrimary,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = tokens.textSecondary,
-            )
-        }
-
-        if (isBrutal) {
-            Box(
-                modifier = Modifier
-                    .padding(end = 3.dp, bottom = 3.dp)
-                    .brutalistHardShadow(enabled = true, shadowColor = Color.White, offset = 3.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .background(if (isGranted) Color.White else Color.Black)
-                        .border(BorderStroke(1.8.dp, Color.White))
-                ) {
-                    if (isGranted) {
-                        CheckmarkVector(color = Color.Black, size = 15.dp)
-                    } else {
-                        ArrowUpRightVector(color = Color.White, size = 15.dp)
-                    }
-                }
+            AnimatedContent(
+                targetState = isGranted,
+                transitionSpec = {
+                    fadeIn(UnheardMotion.fade()) togetherWith fadeOut(UnheardMotion.fade(120))
+                },
+                label = "permission_tag",
+                modifier = Modifier.weight(1f)
+            ) { granted ->
+                Text(
+                    text = if (granted) grantedLabel else tag,
+                    color = if (granted) tokens.primaryFill else tokens.textSecondary,
+                    fontFamily = tokens.headingFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
             }
-        } else {
-            if (isGranted) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                ) {
-                    CheckmarkVector(color = Color.Black, size = 14.dp)
-                }
-            } else {
-                ArrowUpRightVector(color = tokens.textSecondary, size = 16.dp)
-            }
+            AnimatedCheckBadge(checked = isGranted, size = 34.dp)
         }
+        Spacer(Modifier.height(16.dp))
+        Text(text = title, style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
+        Spacer(Modifier.height(4.dp))
+        Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
     }
 }
 

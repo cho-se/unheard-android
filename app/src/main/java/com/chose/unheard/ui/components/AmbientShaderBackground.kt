@@ -10,12 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -26,10 +21,8 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.chose.unheard.data.AppThemeStyle
+import com.chose.unheard.ui.theme.rememberFrameClock
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -81,42 +74,24 @@ half4 main(float2 fragCoord) {
  * 1. Reads `phaseProvider()` strictly inside the `Canvas` draw scope (0 recompositions per frame!).
  * 2. Renders the AGSL fragment shader into a `1/5` downscaled offscreen GPU buffer (`25x` fewer fragment
  *    shader pixels on Mali-G57 / Unisoc T606!) bilinearly upscaled via `graphicsLayer`.
- * 3. Pauses animation drift when `paused == true` (during active sheet drag gestures) or backgrounded.
+ * 3. Requests no frames at all while `running()` is false (sheet closed or being dragged) or backgrounded.
  */
 @Composable
 fun AmbientShaderBackground(
     style: AppThemeStyle,
     modifier: Modifier = Modifier,
-    palette: ShaderPalette = ShaderPalette.DefaultMonochrome,
-    paused: Boolean = false,
+    palette: ShaderPalette = ShaderPalette.defaultFor(style),
+    running: () -> Boolean = { true },
 ) {
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val phaseState = remember { mutableFloatStateOf(0f) }
-    val isPaused by rememberUpdatedState(paused)
+    val phase = rememberFrameClock(speed = 1.15f, running = running)
 
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var lastNanos = 0L
-            while (true) {
-                withFrameNanos { now ->
-                    if (lastNanos != 0L && !isPaused) {
-                        val dtSec = ((now - lastNanos).coerceAtMost(64_000_000L)) / 1_000_000_000f
-                        phaseState.floatValue = (phaseState.floatValue + dtSec * 1.15f) % 628.31854f
-                    }
-                    lastNanos = now
-                }
-            }
-        }
-    }
-
-    val colorA by animateColorAsState(palette.primary, tween(700), label = "shader_col_a")
-    val colorB by animateColorAsState(palette.secondary, tween(700), label = "shader_col_b")
-    val baseColor by animateColorAsState(palette.deepBase, tween(700), label = "shader_col_base")
+    val colorA = animateColorAsState(palette.primary, tween(700), label = "shader_col_a")
+    val colorB = animateColorAsState(palette.secondary, tween(700), label = "shader_col_b")
+    val baseColor = animateColorAsState(palette.deepBase, tween(700), label = "shader_col_base")
 
     val intensity = when (style) {
         AppThemeStyle.EXPRESIVO -> 1.0f
         AppThemeStyle.SIMPLE -> 0.82f
-        AppThemeStyle.BRUTALISTA -> 0.72f
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -127,11 +102,11 @@ fun AmbientShaderBackground(
             val downW = (maxWidth / SHADER_DOWNSCALE_FACTOR).coerceAtLeast(16.dp)
             val downH = (maxHeight / SHADER_DOWNSCALE_FACTOR).coerceAtLeast(16.dp)
             AgslFluidCanvas(
-                phaseProvider = { phaseState.floatValue },
+                phaseProvider = { phase.floatValue },
                 intensity = intensity,
-                baseColor = baseColor,
-                colorA = colorA,
-                colorB = colorB,
+                baseColor = { baseColor.value },
+                colorA = { colorA.value },
+                colorB = { colorB.value },
                 modifier = Modifier
                     .requiredSize(downW, downH)
                     .graphicsLayer {
@@ -144,11 +119,11 @@ fun AmbientShaderBackground(
         }
     } else {
         CanvasFluidFallback(
-            phaseProvider = { phaseState.floatValue },
+            phaseProvider = { phase.floatValue },
             intensity = intensity,
-            baseColor = baseColor,
-            colorA = colorA,
-            colorB = colorB,
+            baseColor = { baseColor.value },
+            colorA = { colorA.value },
+            colorB = { colorB.value },
             modifier = modifier,
         )
     }
@@ -159,9 +134,9 @@ fun AmbientShaderBackground(
 private fun AgslFluidCanvas(
     phaseProvider: () -> Float,
     intensity: Float,
-    baseColor: Color,
-    colorA: Color,
-    colorB: Color,
+    baseColor: () -> Color,
+    colorA: () -> Color,
+    colorB: () -> Color,
     modifier: Modifier = Modifier,
 ) {
     val runtimeShader = remember { RuntimeShader(AGSL_FLUID_MESH_SRC) }
@@ -169,12 +144,15 @@ private fun AgslFluidCanvas(
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val currentPhase = phaseProvider()
+        val base = baseColor()
+        val a = colorA()
+        val b = colorB()
         runtimeShader.setFloatUniform("uResolution", size.width, size.height)
         runtimeShader.setFloatUniform("uTime", currentPhase)
         runtimeShader.setFloatUniform("uIntensity", intensity)
-        runtimeShader.setFloatUniform("uBaseColor", baseColor.red, baseColor.green, baseColor.blue)
-        runtimeShader.setFloatUniform("uColorA", colorA.red, colorA.green, colorA.blue)
-        runtimeShader.setFloatUniform("uColorB", colorB.red, colorB.green, colorB.blue)
+        runtimeShader.setFloatUniform("uBaseColor", base.red, base.green, base.blue)
+        runtimeShader.setFloatUniform("uColorA", a.red, a.green, a.blue)
+        runtimeShader.setFloatUniform("uColorB", b.red, b.green, b.blue)
         drawRect(brush = brush)
     }
 }
@@ -183,14 +161,17 @@ private fun AgslFluidCanvas(
 private fun CanvasFluidFallback(
     phaseProvider: () -> Float,
     intensity: Float,
-    baseColor: Color,
-    colorA: Color,
-    colorB: Color,
+    baseColor: () -> Color,
+    colorA: () -> Color,
+    colorB: () -> Color,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
         val currentPhase = phaseProvider()
-        drawRect(color = baseColor)
+        val base = baseColor()
+        val a = colorA()
+        val b = colorB()
+        drawRect(color = base)
 
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
@@ -207,14 +188,14 @@ private fun CanvasFluidFallback(
 
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(colorA.copy(alpha = 0.72f * intensity), Color.Transparent),
+                colors = listOf(a.copy(alpha = 0.72f * intensity), Color.Transparent),
                 center = c1,
                 radius = r,
             )
         )
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(colorB.copy(alpha = 0.64f * intensity), Color.Transparent),
+                colors = listOf(b.copy(alpha = 0.64f * intensity), Color.Transparent),
                 center = c2,
                 radius = r * 0.92f,
             )

@@ -16,10 +16,10 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 enum class AppThemeStyle(val storageKey: String) {
     EXPRESIVO("expresivo"),
-    SIMPLE("simple"),
-    BRUTALISTA("brutalista");
+    SIMPLE("simple");
 
     companion object {
+        /** Any unknown value falls back to SIMPLE, including "brutalista" persisted by v0.1.5 and older. */
         fun fromKey(key: String?): AppThemeStyle =
             entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: SIMPLE
     }
