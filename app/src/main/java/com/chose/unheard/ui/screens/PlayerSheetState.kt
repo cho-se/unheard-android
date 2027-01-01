@@ -78,7 +78,7 @@ internal class PlayerSheetState(
     fun collapse() = settle(false, UnheardMotion.expand(style), 0f)
 
     fun hideImmediately() {
-        setExpanded(false)
+        updateExpanded(false)
         isDragging = false
         scope.launch { anim.snapTo(0f) }
     }
@@ -102,12 +102,12 @@ internal class PlayerSheetState(
     }
 
     private fun settle(open: Boolean, spec: AnimationSpec<Float>, velocity: Float) {
-        setExpanded(open)
+        updateExpanded(open)
         isDragging = false
         scope.launch { anim.animateTo(if (open) 1f else 0f, spec, velocity) }
     }
 
-    private fun setExpanded(value: Boolean) {
+    private fun updateExpanded(value: Boolean) {
         isExpanded = value
         setSavedExpanded(value)
     }
