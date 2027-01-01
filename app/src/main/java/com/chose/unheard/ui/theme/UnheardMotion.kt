@@ -17,7 +17,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
@@ -91,7 +90,7 @@ object UnheardMotion {
     }
 
     fun directional(style: AppThemeStyle, forward: Boolean): ContentTransform =
-        (enter(style, forward) togetherWith exit(style, forward)).using(SizeTransform(clip = false))
+        ContentTransform(enter(style, forward), exit(style, forward), sizeTransform = SizeTransform(clip = false))
 
     /** Leaving onboarding is an arrival, not one more step sideways. */
     fun shellEnter(style: AppThemeStyle): EnterTransition =
