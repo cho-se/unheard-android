@@ -25,7 +25,7 @@
 
 ## Arquitectura
 
-Cliente nativo ultraligero de YouTube Music sin anuncios para Android (`com.chose.unheard`, **Android 8.0+ / API 26–35**), diseñado para correr a **60fps reales incluso en teléfonos de entrada** (como Unisoc T606 / Moto G04s) combinando un núcleo en **Rust** con **Jetpack Compose** y **Media3**.
+Cliente nativo ultraligero de YouTube Music sin anuncios para Android (`com.chose.unheard`, **Android 8.0+ / API 26–35**), diseñado para correr a **60fps reales incluso en teléfonos de entrada** combinando un núcleo en **Rust** con **Jetpack Compose** y **Media3**.
 
 ### 1. Núcleo en Rust (`rust/unheard-core` + UniFFI)
 - **`innertube.rs`** — Cliente completo de YouTube Music (`FEmusic_home`, búsqueda con filtros y sugerencias en vivo, álbumes, perfiles de artista, creación y sincronización de playlists, cola *Up Next*, biblioteca personal autenticada localmente con `SAPISIDHASH` y resolución directa de audio `Opus`/`AAC` sin anuncios).
