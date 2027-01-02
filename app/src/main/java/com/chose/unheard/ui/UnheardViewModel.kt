@@ -19,7 +19,9 @@ import com.chose.unheard.core.UnheardProfile
 import com.chose.unheard.core.clearLyricsCache
 import com.chose.unheard.core.fetchLyricsBundle
 import com.chose.unheard.core.getBrowseDetails
+import com.chose.unheard.core.getBrowseShelves
 import com.chose.unheard.core.getHomeFeed
+import com.chose.unheard.core.getHomeFeedPage
 import com.chose.unheard.core.getSearchSuggestions
 import com.chose.unheard.core.getUpNext
 import com.chose.unheard.core.getUserLibrary
@@ -33,14 +35,18 @@ import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.LocalMusicStore
 import com.chose.unheard.data.PreferencesRepository
 import com.chose.unheard.data.SecureVault
+import com.chose.unheard.data.UiSettings
 import com.chose.unheard.data.UserPreferencesState
 import com.chose.unheard.data.YoutubeCookieBridge
+import com.chose.unheard.i18n.translate
 import com.chose.unheard.playback.PlaybackUiState
 import com.chose.unheard.playback.PlayerController
 import com.chose.unheard.playback.StreamResolverCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +64,11 @@ data class HomeUiState(
     val isLoading: Boolean = false,
     val sections: List<HomeSection> = emptyList(),
     val hasError: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val loadMoreFailed: Boolean = false,
+    val endReached: Boolean = false,
+    /** Grows with every completed load, so the screen can tell a fresh feed from a longer one. */
+    val revision: Int = 0,
 )
 
 @Immutable
@@ -130,6 +141,16 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     private var radioJob: Job? = null
     private var lyricsJob: Job? = null
 
+    private var homeMoreJob: Job? = null
+    private var homeToken: String? = null
+    private val homePages = ArrayDeque<String>()
+    private val homeSeedsUsed = mutableSetOf<String>()
+
+    private var sleepJob: Job? = null
+    private val _sleepMinutes = MutableStateFlow(0)
+    /** Minutes the running sleep timer was set to, `0` when there is none. */
+    val sleepMinutes: StateFlow<Int> = _sleepMinutes.asStateFlow()
+
     val coreVersion: String by lazy {
         runCatching { unheardCoreVersion() }.getOrDefault("0.2.0")
     }
@@ -163,6 +184,21 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
 
     fun setShaderEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setShaderEnabled(enabled) }
+    }
+
+    fun updateUi(transform: (UiSettings) -> UiSettings) {
+        viewModelScope.launch { prefsRepo.updateUi(transform) }
+    }
+
+    fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        _sleepMinutes.value = minutes
+        if (minutes <= 0) return
+        sleepJob = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            if (playbackState.value.isPlaying) playerController.togglePlayPause()
+            _sleepMinutes.value = 0
+        }
     }
 
     fun skipOnboardingWithSimple(onDone: () -> Unit) {
@@ -270,17 +306,25 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         val current = _homeState.value
         if (current.isLoading || (!force && current.sections.isNotEmpty())) return
 
+        homeMoreJob?.cancel()
+        _homeState.update { it.copy(isLoading = true, hasError = false, isLoadingMore = false) }
         viewModelScope.launch(Dispatchers.IO) {
-            _homeState.update { it.copy(isLoading = true, hasError = false) }
             val langCode = uiPrefs.value.language.code
             val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
             runCatching { getHomeFeed(cookie, langCode) }
                 .onSuccess { feed ->
+                    homeToken = feed.continuationToken
+                    homePages.clear()
+                    homePages.addAll(listOf("FEmusic_explore", "FEmusic_new_releases", "FEmusic_charts"))
+                    homeSeedsUsed.clear()
                     _homeState.update {
                         it.copy(
                             isLoading = false,
                             sections = feed.sections,
-                            hasError = feed.sections.isEmpty()
+                            hasError = feed.sections.isEmpty(),
+                            loadMoreFailed = false,
+                            endReached = false,
+                            revision = it.revision + 1
                         )
                     }
                     // Pre-resolve top 3 tracks from Recently Played + top 3 from Quick Picks
@@ -297,6 +341,76 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
                     _homeState.update { it.copy(isLoading = false, hasError = true) }
                 }
         }
+    }
+
+    /** Adds shelves below the ones on screen. Called when the user gets close to the end. */
+    fun loadMoreHome() {
+        val state = _homeState.value
+        if (state.isLoading || state.isLoadingMore || state.endReached || state.sections.isEmpty()) return
+        _homeState.update { it.copy(isLoadingMore = true, loadMoreFailed = false) }
+        homeMoreJob = viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { nextHomeSections() }
+            ensureActive()
+            _homeState.update {
+                val fresh = result.getOrDefault(emptyList())
+                it.copy(
+                    isLoadingMore = false,
+                    loadMoreFailed = result.isFailure,
+                    endReached = result.isSuccess && (fresh.isEmpty() || it.sections.size + fresh.size >= MAX_HOME_SHELVES),
+                    sections = it.sections + fresh
+                )
+            }
+        }
+    }
+
+    /**
+     * Rest of the personal feed first, then the explore, releases and charts pages, then one radio shelf
+     * per song the user knows. Every source is spent before it is tried, so a broken one is skipped on retry.
+     */
+    private suspend fun nextHomeSections(): List<HomeSection> {
+        val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
+        val lang = uiPrefs.value.language
+        while (true) {
+            val token = homeToken
+            homeToken = null
+            val raw = when {
+                token != null -> {
+                    val feed = getHomeFeedPage(token, cookie, lang.code)
+                    // A reload may have replaced the feed while this page was on its way.
+                    currentCoroutineContext().ensureActive()
+                    homeToken = feed.continuationToken
+                    feed.sections
+                }
+                !uiPrefs.value.ui.endlessHome -> return emptyList()
+                homePages.isNotEmpty() -> getBrowseShelves(homePages.removeFirst(), cookie, lang.code).sections
+                else -> listOf(nextRadioShelf(cookie, lang) ?: return emptyList())
+            }
+            currentCoroutineContext().ensureActive()
+            val known = _homeState.value.sections.mapTo(HashSet()) { it.title }
+            val fresh = raw.filter { (it.tracks.isNotEmpty() || it.collections.isNotEmpty()) && it.title !in known }
+            if (fresh.isNotEmpty()) return fresh
+        }
+    }
+
+    private fun nextRadioShelf(cookie: String?, lang: AppLanguage): HomeSection? {
+        val shelves = _homeState.value.sections
+        val seed = sequence {
+            yieldAll(recentTracks.value)
+            yieldAll(favoriteTracks.value)
+            // One song per shelf first, so the radios do not all come from the same list.
+            for (i in 0 until 4) shelves.forEach { s -> s.tracks.getOrNull(i)?.let { yield(it) } }
+        }.firstOrNull { it.videoId !in homeSeedsUsed } ?: return null
+        homeSeedsUsed += seed.videoId
+        val title = translate(
+            lang,
+            es = "Más como ${seed.title}",
+            en = "More like ${seed.title}",
+            pt = "Mais como ${seed.title}",
+            id = "Mirip dengan ${seed.title}",
+            ru = "Похоже на ${seed.title}",
+        )
+        val tracks = getUpNext(seed.videoId, cookie).filter { it.videoId != seed.videoId }.distinctBy { it.videoId }
+        return HomeSection(title = title, tracks = tracks, collections = emptyList())
     }
 
     fun onSearchQueryChange(newQuery: String) {
@@ -515,6 +629,8 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
+        private const val MAX_HOME_SHELVES = 60
+
         fun isConflictError(t: Throwable?): Boolean = t is CoreException.Conflict
         fun isInvalidOrUnauthorized(t: Throwable?): Boolean =
             t is CoreException.InvalidInput || t is CoreException.Unauthorized

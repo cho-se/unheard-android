@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
@@ -39,9 +40,9 @@ private const val BLUR_STEPS = 4
  * handful of blur passes. Devices below Android 12 ignore render effects and only see the fade.
  */
 @Stable
-class FocusBlur(maxRadiusPx: Float, edge: TileMode) {
+class FocusBlur(maxRadiusPx: Float, edge: TileMode, enabled: Boolean) {
     private val steps: List<RenderEffect?> = List(BLUR_STEPS + 1) { i ->
-        if (i == 0) null else (maxRadiusPx * i / BLUR_STEPS).let { BlurEffect(it, it, edge) }
+        if (i == 0 || !enabled) null else (maxRadiusPx * i / BLUR_STEPS).let { BlurEffect(it, it, edge) }
     }
 
     fun at(amount: Float): RenderEffect? = steps[(amount.coerceIn(0f, 1f) * BLUR_STEPS).roundToInt()]
@@ -50,7 +51,10 @@ class FocusBlur(maxRadiusPx: Float, edge: TileMode) {
 @Composable
 fun rememberFocusBlur(maxRadius: Dp, edge: TileMode): FocusBlur {
     val density = LocalDensity.current
-    return remember(density, maxRadius, edge) { FocusBlur(with(density) { maxRadius.toPx() }, edge) }
+    val enabled = LocalUiSettings.current.blur
+    return remember(density, maxRadius, edge, enabled) {
+        FocusBlur(with(density) { maxRadius.toPx() }, edge, enabled)
+    }
 }
 
 fun heartPath(w: Float, h: Float): Path = Path().apply {

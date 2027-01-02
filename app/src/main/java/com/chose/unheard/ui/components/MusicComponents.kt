@@ -67,9 +67,10 @@ import com.chose.unheard.core.BrowseDetails
 import com.chose.unheard.core.MediaCollectionItem
 import com.chose.unheard.core.MediaItemKind
 import com.chose.unheard.core.Track
-import com.chose.unheard.data.AppThemeStyle
+import com.chose.unheard.data.HomeDensity
 import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardDesignTokens
 import com.chose.unheard.ui.theme.UnheardMotion
@@ -300,10 +301,10 @@ fun MorphingPlayButton(
     }
 }
 
-private fun rowShape(tokens: UnheardDesignTokens, index: Int, count: Int): Shape {
-    if (!tokens.isExpressive) return RoundedCornerShape(10.dp)
-    val top = if (index == 0) 24.dp else 6.dp
-    val bottom = if (index == count - 1) 24.dp else 6.dp
+private fun rowShape(tokens: UnheardDesignTokens, scale: Float, index: Int, count: Int): Shape {
+    if (!tokens.isExpressive) return RoundedCornerShape(10.dp * scale)
+    val top = (if (index == 0) 24.dp else 6.dp) * scale
+    val bottom = (if (index == count - 1) 24.dp else 6.dp) * scale
     return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
 }
 
@@ -325,7 +326,15 @@ fun TrackRowItem(
 ) {
     val tokens = LocalUnheardTokens.current
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = remember(tokens, index == 0, index == count - 1) { rowShape(tokens, index, count) }
+    val ui = LocalUiSettings.current
+    val shape = remember(tokens, ui.cornerScale, index == 0, index == count - 1) {
+        rowShape(tokens, ui.cornerScale, index, count)
+    }
+    val rowPadding = when (ui.density) {
+        HomeDensity.COMPACT -> 4.dp
+        HomeDensity.NORMAL -> 7.dp
+        HomeDensity.AIRY -> 11.dp
+    }
     val fill = when {
         isActiveTrack -> tokens.cardSelectedSurface
         tokens.isExpressive -> tokens.cardSurface
@@ -344,7 +353,7 @@ fun TrackRowItem(
                 role = Role.Button,
                 onClick = onPlayClick
             )
-            .padding(start = 8.dp, top = 7.dp, bottom = 7.dp, end = 4.dp)
+            .padding(start = 8.dp, top = rowPadding, bottom = rowPadding, end = 4.dp)
     ) {
         TrackThumbnail(track = track, isActiveTrack = isActiveTrack, size = 50.dp)
 
@@ -410,7 +419,7 @@ fun RecentTrackCard(
 ) {
     val tokens = LocalUnheardTokens.current
     val interactionSource = remember { MutableInteractionSource() }
-    val side = 138.dp
+    val side = 138.dp * LocalUiSettings.current.cardScale
     val artUrl = remember(track) {
         track.thumbnails.filter { it.width >= 260u }.minByOrNull { it.width }?.url
             ?: track.bestThumbnailUrl(highRes = true)
@@ -429,7 +438,7 @@ fun RecentTrackCard(
         Box(
             modifier = Modifier
                 .size(side)
-                .clip(RoundedCornerShape(if (tokens.isExpressive) 26.dp else 8.dp))
+                .clip(RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 26.dp else 8.dp)))
                 .background(tokens.secondaryFill)
         ) {
             SizedArtworkImage(
@@ -493,8 +502,7 @@ fun CollectionCardItem(
     val isArtist = item.kind == MediaItemKind.ARTIST
     val artShape = when {
         isArtist -> CircleShape
-        tokens.isExpressive -> RoundedCornerShape(28.dp)
-        else -> RoundedCornerShape(8.dp)
+        else -> RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 28.dp else 8.dp))
     }
 
     val thumbUrl = remember(item) {
@@ -504,7 +512,9 @@ fun CollectionCardItem(
             ?: item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()
     }
 
-    val cardWidth = if (tokens.isExpressive) 156.dp else 142.dp
+    val cardWidth = (if (tokens.isExpressive) 156.dp else 142.dp) * LocalUiSettings.current.cardScale
+    // Follows the text size, or a large one would be cut.
+    val captionHeight = with(LocalDensity.current) { 38.sp.toDp() } + 2.dp
     val align = if (isArtist) TextAlign.Center else TextAlign.Start
 
     Column(
@@ -533,7 +543,7 @@ fun CollectionCardItem(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(captionHeight)
         ) {
             Text(
                 text = item.title,
@@ -716,7 +726,7 @@ fun BrowseDetailsContent(
                     contentDescription = null,
                     modifier = Modifier
                         .size(132.dp)
-                        .clip(RoundedCornerShape(if (tokens.isExpressive) 32.dp else 8.dp))
+                        .clip(RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 32.dp else 8.dp)))
                         .background(tokens.secondaryFill)
                 )
 
@@ -863,7 +873,7 @@ fun HeartGlyph(filled: Boolean, color: Color, size: Dp = 20.dp) {
             scale.snapTo(if (filled) 0.6f else 0.85f)
             scale.animateTo(
                 1f,
-                if (tokens.style == AppThemeStyle.EXPRESIVO) {
+                if (tokens.isExpressive) {
                     spring(dampingRatio = 0.42f, stiffness = 520f)
                 } else {
                     UnheardMotion.micro(tokens.style)

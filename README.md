@@ -34,10 +34,13 @@ Cliente nativo ultraligero de YouTube Music sin anuncios para Android (`com.chos
 
 ### 2. Motor Multimedia e Interfaz Nativa (`app/` — Compose + Media3)
 - **`UnheardPlaybackService`** — Reproducción en segundo plano con `MediaSessionService` + `ExoPlayer`, resolución *just-in-time* y renovación automática de enlaces caducados, controles en pantalla de bloqueo / notificación / Bluetooth, Audio Focus y buffers moderados para bajo consumo de RAM.
-- **2 temas visuales, animados solo en fases de dibujo y layout (`graphicsLayer`):**
+- **3 temas visuales, animados solo en fases de dibujo y layout (`graphicsLayer`):**
   - **Expresivo** — Estilo Material 3 Expressive: formas que se transforman, resortes reales y color de acento tomado de la portada que suena.
   - **Simple** — Negro puro `#000000` y blanco `#FFFFFF`, líneas finas y transiciones editoriales rápidas.
-- **Reproductor completo + Letras word-by-word:** Shader ambiental GPU (AGSL en Android 13+ / Canvas en API 26–32) alimentado con los colores dominantes de la portada (con pausa automática en segundo plano) y barrido de letras palabra por palabra a 60fps.
+  - **Liquid Glass** — Barras flotantes que desenfocan y refractan lo que tienen detrás (AGSL en Android 13+, solo desenfoque en Android 12, casi opacas en versiones anteriores). ⚠️ Consume bastante más GPU y batería que los otros dos temas; tiene una calidad ligera en Ajustes.
+- **Inicio sin fin** — Sigue las páginas de tu inicio de YouTube Music y después agrega novedades, listas y radios de lo que escuchas.
+- **Ajustes en la esquina superior** — Acento, tipografía, esquinas, distribución del inicio, portada, barra de progreso, gestos, temporizador para dormir, letras, nivel de animación y más.
+- **Reproductor completo + Letras word-by-word:** Shader ambiental GPU (AGSL en Android 13+ / Canvas en API 26–32) alimentado con los colores dominantes de la portada (con pausa automática en segundo plano). Las letras se pintan palabra por palabra en un solo nodo de texto por línea, suben en ola y se pueden personalizar por completo (modo, tamaño, color, sincronía, efectos).
 - **5 idiomas en vivo (`ES`, `EN`, `PT`, `ID`, `RU`)** y bóveda local cifrada con `AndroidKeyStore` (`AES-256-GCM`).
 
 ---

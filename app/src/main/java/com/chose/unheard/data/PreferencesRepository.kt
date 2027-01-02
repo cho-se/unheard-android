@@ -16,7 +16,8 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 enum class AppThemeStyle(val storageKey: String) {
     EXPRESIVO("expresivo"),
-    SIMPLE("simple");
+    SIMPLE("simple"),
+    LIQUID_GLASS("liquid_glass");
 
     companion object {
         /** Any unknown value falls back to SIMPLE, including "brutalista" persisted by v0.1.5 and older. */
@@ -69,6 +70,7 @@ data class UserPreferencesState(
     val unheardUserId: String = "",
     val unheardAvatarUrl: String = "",
     val ytmConnected: Boolean = false,
+    val ui: UiSettings = UiSettings(),
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -82,6 +84,7 @@ class PreferencesRepository(private val context: Context) {
         val UNHEARD_USER_ID = stringPreferencesKey("unheard_user_id")
         val UNHEARD_AVATAR_URL = stringPreferencesKey("unheard_avatar_url")
         val YTM_CONNECTED = booleanPreferencesKey("ytm_connected")
+        val UI_SETTINGS = stringPreferencesKey("ui_settings")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.dataStore.data.map { prefs ->
@@ -95,6 +98,7 @@ class PreferencesRepository(private val context: Context) {
             unheardUserId = prefs[Keys.UNHEARD_USER_ID] ?: "",
             unheardAvatarUrl = prefs[Keys.UNHEARD_AVATAR_URL] ?: "",
             ytmConnected = prefs[Keys.YTM_CONNECTED] ?: false,
+            ui = UiSettings.fromJson(prefs[Keys.UI_SETTINGS]),
         )
     }
 
@@ -108,6 +112,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setShaderEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SHADER_ENABLED] = enabled }
+    }
+
+    /** Reads and writes inside one transaction, so two quick changes cannot overwrite each other. */
+    suspend fun updateUi(transform: (UiSettings) -> UiSettings) {
+        context.dataStore.edit {
+            it[Keys.UI_SETTINGS] = transform(UiSettings.fromJson(it[Keys.UI_SETTINGS])).toJson()
+        }
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {

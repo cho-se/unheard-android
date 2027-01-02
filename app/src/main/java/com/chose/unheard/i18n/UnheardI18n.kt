@@ -1,5 +1,7 @@
 package com.chose.unheard.i18n
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.chose.unheard.data.AppLanguage
 
@@ -746,3 +748,17 @@ fun stringsForLanguage(lang: AppLanguage): UnheardStrings = when (lang) {
 }
 
 val LocalStrings = staticCompositionLocalOf { stringsForLanguage(AppLanguage.ES) }
+
+/** Inline translation, for texts that are used in a single place. */
+fun translate(lang: AppLanguage, es: String, en: String, pt: String, id: String, ru: String): String = when (lang) {
+    AppLanguage.ES -> es
+    AppLanguage.EN -> en
+    AppLanguage.PT -> pt
+    AppLanguage.ID -> id
+    AppLanguage.RU -> ru
+}
+
+@Composable
+@ReadOnlyComposable
+fun tr(es: String, en: String, pt: String, id: String, ru: String): String =
+    translate(LocalStrings.current.lang, es, en, pt, id, ru)

@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
@@ -82,6 +84,7 @@ fun Modifier.themedSurface(
     borderWidth: Dp = 0.dp,
 ): Modifier {
     val style = LocalUnheardTokens.current.style
+    val glass = LocalUnheardTokens.current.isGlass
     val fillState = animateColorAsState(fill, UnheardMotion.fade(), label = "surface_fill")
     val borderState = animateColorAsState(border, UnheardMotion.fade(), label = "surface_border")
     val radiusState = animateDpAsState(
@@ -95,7 +98,7 @@ fun Modifier.themedSurface(
         val w = borderWidth.toPx()
         if (w > 0f && borderState.value.alpha > 0f) {
             drawRoundRect(
-                color = borderState.value,
+                brush = if (glass) glassRim(borderState.value, size.height) else SolidColor(borderState.value),
                 topLeft = Offset(w / 2f, w / 2f),
                 size = Size(size.width - w, size.height - w),
                 cornerRadius = CornerRadius((r - w / 2f).coerceAtLeast(0f)),
@@ -104,6 +107,20 @@ fun Modifier.themedSurface(
         }
     }
 }
+
+/** Light falls from above: the rim of a glass sheet is bright at the top and almost gone at the bottom. */
+fun glassRim(color: Color, height: Float): Brush = Brush.verticalGradient(
+    0f to color.copy(alpha = (color.alpha * 1.7f).coerceAtMost(1f)),
+    0.45f to color.copy(alpha = color.alpha * 0.45f),
+    1f to color.copy(alpha = color.alpha * 0.8f),
+    startY = 0f,
+    endY = height
+)
+
+/** Corner radius of a shape that is not in the theme tokens, scaled by the user's own preference. */
+@Composable
+@ReadOnlyComposable
+fun scaledCorner(radius: Dp): Dp = radius * LocalUiSettings.current.cornerScale
 
 /** Fades content out at its top and bottom edges. One offscreen buffer for the whole container. */
 fun Modifier.verticalEdgeFade(top: Dp, bottom: Dp): Modifier = this
@@ -198,7 +215,7 @@ private fun ThemedButtonBase(
             .themedSurface(
                 fill = fill,
                 // Expresivo squares off under the finger and springs back into a pill.
-                radius = if (pressed && enabled && tokens.isExpressive) 16.dp else tokens.buttonRadius,
+                radius = if (pressed && enabled && tokens.isExpressive) minOf(16.dp, tokens.buttonRadius) else tokens.buttonRadius,
                 border = border,
                 borderWidth = 1.dp
             )
@@ -488,8 +505,10 @@ fun ThemedSwitchRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
-            Spacer(Modifier.height(2.dp))
-            Text(text = description, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+            if (description.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(text = description, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+            }
         }
         Spacer(Modifier.width(14.dp))
         Switch(

@@ -83,6 +83,7 @@ private fun UnheardAppRoot(viewModel: UnheardViewModel) {
     UnheardTheme(
         style = prefs.themeStyle,
         language = prefs.language,
+        ui = prefs.ui,
     ) {
         NavHost(
             navController = navController,

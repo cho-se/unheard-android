@@ -90,7 +90,7 @@ fun AmbientShaderBackground(
     val baseColor = animateColorAsState(palette.deepBase, tween(700), label = "shader_col_base")
 
     val intensity = when (style) {
-        AppThemeStyle.EXPRESIVO -> 1.0f
+        AppThemeStyle.EXPRESIVO, AppThemeStyle.LIQUID_GLASS -> 1.0f
         AppThemeStyle.SIMPLE -> 0.82f
     }
 

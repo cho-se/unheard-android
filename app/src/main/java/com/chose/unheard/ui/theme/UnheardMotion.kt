@@ -41,40 +41,58 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.chose.unheard.data.AppThemeStyle
+import com.chose.unheard.data.MotionLevel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 /**
- * Single source of motion tokens for both themes.
+ * Single source of motion tokens for every theme.
  * - SIMPLE: fast editorial curve, never bounces.
- * - EXPRESIVO: real springs, one for spatial expansion and a livelier one for micro-interactions.
+ * - EXPRESIVO and LIQUID_GLASS: real springs, one for spatial expansion and a livelier one for
+ *   micro-interactions. Glass settles a little slower, as a heavier material would.
  */
 object UnheardMotion {
     val Editorial = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
+    /** Chosen in Settings. A change recomposes the whole app, so specs built later see the new value. */
+    var level: MotionLevel = MotionLevel.FULL
+
+    private fun millis(base: Int): Int = when (level) {
+        MotionLevel.FULL -> base
+        MotionLevel.FAST -> base * 3 / 5
+        MotionLevel.MINIMAL -> base.coerceAtMost(90)
+    }
+
+    private fun <T> springy(damping: Float, stiffness: Float, threshold: T?): FiniteAnimationSpec<T> = when (level) {
+        MotionLevel.FULL -> spring(damping, stiffness, threshold)
+        MotionLevel.FAST -> spring(0.85f, stiffness * 2.2f, threshold)
+        MotionLevel.MINIMAL -> tween(90, easing = Editorial)
+    }
+
     /** Large movement: sheets, covers, page slides, size changes. */
     fun <T> expand(style: AppThemeStyle, threshold: T? = null): FiniteAnimationSpec<T> = when (style) {
-        AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.72f, stiffness = 380f, visibilityThreshold = threshold)
-        AppThemeStyle.SIMPLE -> tween(250, easing = Editorial)
+        AppThemeStyle.EXPRESIVO -> springy(0.72f, 380f, threshold)
+        AppThemeStyle.LIQUID_GLASS -> springy(0.78f, 320f, threshold)
+        AppThemeStyle.SIMPLE -> tween(millis(250), easing = Editorial)
     }
 
     /** Small movement: presses, indicators, icon and shape morphs. */
     fun <T> micro(style: AppThemeStyle, threshold: T? = null): FiniteAnimationSpec<T> = when (style) {
-        AppThemeStyle.EXPRESIVO -> spring(dampingRatio = 0.62f, stiffness = 520f, visibilityThreshold = threshold)
-        AppThemeStyle.SIMPLE -> tween(200, easing = Editorial)
+        AppThemeStyle.EXPRESIVO, AppThemeStyle.LIQUID_GLASS -> springy(0.62f, 520f, threshold)
+        AppThemeStyle.SIMPLE -> tween(millis(200), easing = Editorial)
     }
 
     /** Colour and opacity never overshoot, in either theme. */
-    fun <T> fade(durationMs: Int = 220): FiniteAnimationSpec<T> = tween(durationMs, easing = Editorial)
+    fun <T> fade(durationMs: Int = 220): FiniteAnimationSpec<T> = tween(millis(durationMs), easing = Editorial)
 
     /** Releasing a drag must keep the finger's velocity, which a tween would discard. */
     fun sheetFling(style: AppThemeStyle): AnimationSpec<Float> = when (style) {
-        AppThemeStyle.EXPRESIVO -> expand(style)
+        AppThemeStyle.EXPRESIVO, AppThemeStyle.LIQUID_GLASS -> expand(style)
         AppThemeStyle.SIMPLE -> spring(dampingRatio = 1f, stiffness = 520f)
     }
 
     fun pressedScale(style: AppThemeStyle): Float = when (style) {
-        AppThemeStyle.EXPRESIVO -> 0.94f
+        AppThemeStyle.EXPRESIVO, AppThemeStyle.LIQUID_GLASS -> 0.94f
         AppThemeStyle.SIMPLE -> 0.97f
     }
 
@@ -82,7 +100,7 @@ object UnheardMotion {
         val dir = if (forward) 1 else -1
         val slide = slideInHorizontally(expand(style, IntOffset.VisibilityThreshold)) { (it * 0.20f * dir).toInt() } +
             fadeIn(fade(220))
-        return if (style == AppThemeStyle.EXPRESIVO) slide + scaleIn(expand(style), initialScale = 0.95f) else slide
+        return if (style != AppThemeStyle.SIMPLE) slide + scaleIn(expand(style), initialScale = 0.95f) else slide
     }
 
     fun exit(style: AppThemeStyle, forward: Boolean): ExitTransition {

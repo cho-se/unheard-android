@@ -46,6 +46,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -64,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -86,6 +89,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -99,6 +103,9 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.Track
+import com.chose.unheard.data.AccentMode
+import com.chose.unheard.data.CoverShape
+import com.chose.unheard.data.SliderStyle
 import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.playback.PlaybackUiState
@@ -119,6 +126,9 @@ import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.artworkMemoryKey
 import com.chose.unheard.ui.components.drawHeartBurst
 import com.chose.unheard.ui.components.formatMillisToClock
+import com.chose.unheard.ui.components.liquidGlass
+import com.chose.unheard.ui.components.scaledCorner
+import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
@@ -181,14 +191,17 @@ internal fun PersistentMiniPlayerBar(
                 translationY = -p * sheet.travelPx
                 alpha = 1f - segment(p, 0f, 0.25f)
             }
-            .background(
-                if (tokens.isExpressive) tokens.cardSelectedSurface else tokens.navSurface,
-                RoundedCornerShape(if (tokens.isExpressive) 24.dp else 0.dp)
+            .then(
+                when {
+                    tokens.isGlass -> Modifier.liquidGlass(MiniPlayerHeight / 2) { segment(sheet.progress(), 0f, 0.10f) }
+                    tokens.isExpressive -> Modifier.background(tokens.cardSelectedSurface, RoundedCornerShape(scaledCorner(24.dp)))
+                    else -> Modifier.background(tokens.navSurface)
+                }
             )
             .drawBehind {
                 // Position is read here, so playback never recomposes the bar.
                 val f = livePlayback().fractionAt(tick.longValue)
-                val inset = if (tokens.isExpressive) 24.dp.toPx() else 0f
+                val inset = if (tokens.isGlass) 32.dp.toPx() else if (tokens.isExpressive) 24.dp.toPx() else 0f
                 val h = if (tokens.isExpressive) 2.5.dp.toPx() else 1.5.dp.toPx()
                 val y = if (tokens.isExpressive) size.height - h - 2.dp.toPx() else 0f
                 val w = size.width - inset * 2f
@@ -243,7 +256,9 @@ internal fun PersistentMiniPlayerBar(
                 )
             }
 
-            FavoriteButton(isFavorite = isFavorite, onToggle = { onToggleFavorite(track) })
+            if (LocalUiSettings.current.miniLike) {
+                FavoriteButton(isFavorite = isFavorite, onToggle = { onToggleFavorite(track) })
+            }
             MorphingPlayButton(
                 isPlaying = playback.isPlaying,
                 isBuffering = playback.isBuffering,
@@ -289,8 +304,20 @@ internal fun FullScreenPlayerOverlay(
 
     BackHandler(enabled = sheet.isExpanded) { sheet.collapse() }
 
+    val ui = LocalUiSettings.current
+    val view = LocalView.current
+    val stayAwake = ui.keepScreenOn && playback.isPlaying && sheet.isExpanded
+    DisposableEffect(view, stayAwake) {
+        view.keepScreenOn = stayAwake
+        onDispose { view.keepScreenOn = false }
+    }
+
     val accentState = animateColorAsState(
-        targetValue = if (tokens.isExpressive) palette.accent else tokens.primaryFill,
+        targetValue = when (ui.accentMode) {
+            AccentMode.AUTO -> if (tokens.isExpressive) palette.accent else tokens.primaryFill
+            AccentMode.SONG -> palette.accent
+            AccentMode.FIXED -> tokens.primaryFill
+        },
         animationSpec = UnheardMotion.fade(600),
         label = "cover_accent"
     )
@@ -330,7 +357,7 @@ internal fun FullScreenPlayerOverlay(
                 exit = fadeOut(UnheardMotion.fade(240)),
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = segment(sheet.progress(), 0.1f, 0.85f) }
+                    .graphicsLayer { alpha = segment(sheet.progress(), 0.1f, 0.85f) * ui.shaderStrength }
             ) {
                 AmbientShaderBackground(
                     style = tokens.style,
@@ -408,6 +435,7 @@ internal fun FullScreenPlayerOverlay(
                             LyricsView(
                                 lyricsState = lyricsState,
                                 livePlayback = livePlayback,
+                                accent = accent,
                                 onSeekToMs = onSeekToMs,
                                 onToggleVote = onToggleLyricVote,
                                 onSelectProvider = onSelectLyricProvider,
@@ -526,6 +554,17 @@ private fun ConnectedCover(
     val scope = rememberCoroutineScope()
     val style = tokens.style
     val expressive = tokens.isExpressive
+    val ui = LocalUiSettings.current
+    val vinyl = ui.coverShape == CoverShape.VINYL
+    val coverRadius = when (ui.coverShape) {
+        CoverShape.AUTO -> tokens.coverRadius
+        CoverShape.ROUNDED -> 36.dp
+        CoverShape.SQUARE -> 4.dp
+        CoverShape.VINYL -> 1000.dp
+    }
+    val spinning = rememberUpdatedState(vinyl && isPlaying)
+    // 0.4 turns on the shared clock keeps the wrap seamless: one lap every 16 seconds.
+    val spin = rememberFrameClock { spinning.value && sheet.isVisible && !sheet.isDragging }
 
     val playScale = animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0.92f,
@@ -595,7 +634,7 @@ private fun ConnectedCover(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .pointerInput(Unit) {
+            .then(if (!ui.doubleTapLike) Modifier else Modifier.pointerInput(Unit) {
                 detectTapGestures(
                     onDoubleTap = { position ->
                         burstAt.value = position
@@ -608,8 +647,8 @@ private fun ConnectedCover(
                         }
                     }
                 )
-            }
-            .pointerInput(turn) {
+            })
+            .then(if (!ui.swipeToSkip) Modifier else Modifier.pointerInput(turn) {
                 var tracker = VelocityTracker()
                 detectHorizontalDragGestures(
                     onDragStart = { tracker = VelocityTracker() },
@@ -621,7 +660,7 @@ private fun ConnectedCover(
                         scope.launch { turn.swipe.snapTo(turn.swipe.value + delta) }
                     }
                 )
-            }
+            })
     ) {
         val coverSize = (LocalConfiguration.current.screenWidthDp.dp - 48.dp).coerceIn(220.dp, 400.dp)
         val lowUrl = track.bestThumbnailUrl(highRes = false)
@@ -663,12 +702,19 @@ private fun ConnectedCover(
                         alpha = segment(enter, 0f, 0.30f)
                         if (expressive) rotationZ = (1f - enter) * turn.direction * 10f
                         poseAsThrownCard(x, slot.width, expressive)
+                        // Upright again by the time it is back in the mini player.
+                        if (vinyl) rotationZ += (spin.floatValue * 0.4f * 57.29578f) % 360f * segment(p, 0.5f, 1f)
 
-                        val corner = lerpFloat(tokens.thumbRadius.toPx(), tokens.coverRadius.toPx(), p) / scale
+                        val fullCorner = coverRadius.toPx().coerceAtMost(slot.width / 2f)
+                        val corner = lerpFloat(tokens.thumbRadius.toPx(), fullCorner, p) / scale
                         shape = RoundedCornerShape(corner)
                         clip = true
                     }
                     .background(tokens.secondaryFill)
+                    .drawWithContent {
+                        drawContent()
+                        if (vinyl) drawVinyl(segment(sheet.progress(), 0.5f, 1f), tokens.background)
+                    }
             )
         }
 
@@ -691,7 +737,7 @@ private fun ConnectedCover(
                         translationX = x
                         alpha = segment(sheet.progress(), 0.9f, 1f)
                         poseAsThrownCard(x, size.width, expressive)
-                        shape = RoundedCornerShape(tokens.coverRadius.toPx() / s)
+                        shape = RoundedCornerShape(coverRadius.toPx().coerceAtMost(size.width / 2f) / s)
                         clip = true
                     }
             )
@@ -699,6 +745,17 @@ private fun ConnectedCover(
 
         Canvas(Modifier.matchParentSize()) { drawHeartBurst(burst.value, burstAt.value, accent()) }
     }
+}
+
+/** Grooves and centre hole that turn a round cover into a picture disc. */
+private fun DrawScope.drawVinyl(amount: Float, hole: Color) {
+    if (amount <= 0f) return
+    val r = size.minDimension / 2f
+    val groove = Stroke(1.dp.toPx())
+    for (i in 0 until 6) drawCircle(Color.Black, r * (0.97f - i * 0.085f), alpha = 0.20f * amount, style = groove)
+    drawCircle(Color.Black, r * 0.15f, alpha = 0.55f * amount)
+    drawCircle(Color.White, r * 0.15f, alpha = 0.25f * amount, style = groove)
+    drawCircle(hole, r * 0.055f, alpha = amount)
 }
 
 @Composable
@@ -1059,6 +1116,10 @@ private fun PlayerScrubber(
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
     val haptics = LocalHapticFeedback.current
+    val ui = LocalUiSettings.current
+    val updateUi = LocalUpdateUi.current
+    val wavy = ui.sliderStyle == SliderStyle.AUTO || ui.sliderStyle == SliderStyle.WAVE
+    val waving = rememberUpdatedState(wavy)
     val tick = rememberElapsedTick { livePlayback().isPlaying && sheet.isVisible }
     val scrubbing = remember { mutableStateOf(false) }
     val scrubFraction = remember { mutableFloatStateOf(0f) }
@@ -1073,12 +1134,12 @@ private fun PlayerScrubber(
         derivedStateOf { livePlayback().let { it.isPlaying && !it.isBuffering } }
     }
     val amplitude = animateFloatAsState(
-        targetValue = if (scrubbing.value) 1.5f else if (flowing.value) 1f else 0f,
+        targetValue = if (!wavy) 0f else if (scrubbing.value) 1.5f else if (flowing.value) 1f else 0f,
         animationSpec = UnheardMotion.expand(tokens.style),
         label = "scrubber_wave"
     )
     val clock = rememberFrameClock {
-        (flowing.value || scrubbing.value) && sheet.isVisible && !sheet.isDragging
+        waving.value && (flowing.value || scrubbing.value) && sheet.isVisible && !sheet.isDragging
     }
     val wave = remember { Path() }
 
@@ -1099,7 +1160,18 @@ private fun PlayerScrubber(
             )
         }
     }
-    val total = remember { derivedStateOf { formatMillisToClock(livePlayback().totalMs()) } }
+    val total = remember(ui.remainingTime) {
+        derivedStateOf {
+            val live = livePlayback()
+            if (!ui.remainingTime) return@derivedStateOf formatMillisToClock(live.totalMs())
+            val at = if (scrubbing.value) {
+                (scrubFraction.floatValue * live.totalMs()).toLong()
+            } else {
+                live.interpolatedPositionMs(tick.longValue)
+            }
+            "-" + formatMillisToClock(live.totalMs() - at)
+        }
+    }
     val status = remember(strings) {
         derivedStateOf {
             val live = livePlayback()
@@ -1152,7 +1224,7 @@ private fun PlayerScrubber(
             val s = swell.value
             val phase = clock.floatValue * 3.5f
             // Redrawn every frame while it flows, so the position is sampled live instead of per tick.
-            val now = if (flowing.value) SystemClock.elapsedRealtime() else tick.longValue
+            val now = if (flowing.value && wavy) SystemClock.elapsedRealtime() else tick.longValue
             val f = if (scrubbing.value) scrubFraction.floatValue else livePlayback().fractionAt(now)
             val x = size.width * f
             val midY = size.height / 2f
@@ -1177,7 +1249,12 @@ private fun PlayerScrubber(
                 drawPath(wave, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
-            if (tokens.isExpressive) {
+            if (ui.sliderStyle == SliderStyle.BAR) {
+                val h = lerpFloat(14.dp.toPx(), 24.dp.toPx(), s)
+                val r = CornerRadius(h / 2f)
+                drawRoundRect(rail, Offset(0f, midY - h / 2f), Size(size.width, h), r)
+                if (x > 0f) drawRoundRect(color, Offset(0f, midY - h / 2f), Size(x.coerceAtLeast(h), h), r)
+            } else if (tokens.isExpressive) {
                 // M3 Expressive slider: a pill handle floating in a gap between the wave and the rail.
                 val h = lerpFloat(6.dp.toPx(), 9.dp.toPx(), s).coerceAtLeast(1f)
                 val handleW = lerpFloat(5.dp.toPx(), 7.dp.toPx(), s).coerceAtLeast(1f)
@@ -1228,6 +1305,10 @@ private fun PlayerScrubber(
                 color = tokens.textSecondary,
                 fontFamily = tokens.monoFont,
                 fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { updateUi { it.copy(remainingTime = !it.remainingTime) } }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
     }

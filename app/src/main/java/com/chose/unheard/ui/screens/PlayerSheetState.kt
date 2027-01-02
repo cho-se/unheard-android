@@ -34,9 +34,13 @@ internal val MiniPlayerHeight: Dp = 64.dp
 internal val MiniThumbSize: Dp = 44.dp
 internal val MiniThumbInset: Dp = 10.dp
 
-/** Expresivo floats the mini player as a card; Simple docks it edge to edge. */
+/** Simple docks the mini player edge to edge; the other themes float it as a card. */
 internal fun miniPlayerMargin(style: AppThemeStyle): Dp =
-    if (style == AppThemeStyle.EXPRESIVO) 8.dp else 0.dp
+    when (style) {
+        AppThemeStyle.EXPRESIVO -> 8.dp
+        AppThemeStyle.LIQUID_GLASS -> 12.dp
+        AppThemeStyle.SIMPLE -> 0.dp
+    }
 
 /**
  * The single progress (`0f` docked, `1f` full screen) behind the whole mini/full player transition.

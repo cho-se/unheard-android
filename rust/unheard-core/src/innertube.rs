@@ -1059,6 +1059,36 @@ pub fn get_home_feed(cookie: Option<String>, lang: String) -> Result<HomeFeed, C
     Ok(feed)
 }
 
+/// Next page of the home feed. `token` is the `continuation_token` of the page before it.
+#[uniffi::export]
+pub fn get_home_feed_page(
+    token: String,
+    cookie: Option<String>,
+    lang: String,
+) -> Result<HomeFeed, CoreError> {
+    let body = json!({
+        "context": web_remix_context(&lang),
+        "continuation": token
+    });
+    let json_val = post_ytm_json(YTM_BASE, "browse", &body, cookie.as_deref())?;
+    Ok(parse_home_feed_json(&json_val))
+}
+
+/// Shelves of a browse page that is not the home feed, such as `FEmusic_explore` or `FEmusic_charts`.
+#[uniffi::export]
+pub fn get_browse_shelves(
+    browse_id: String,
+    cookie: Option<String>,
+    lang: String,
+) -> Result<HomeFeed, CoreError> {
+    let body = json!({
+        "context": web_remix_context(&lang),
+        "browseId": browse_id
+    });
+    let json_val = post_ytm_json(YTM_BASE, "browse", &body, cookie.as_deref())?;
+    Ok(parse_home_feed_json(&json_val))
+}
+
 #[uniffi::export]
 pub fn get_user_library(cookie: String, lang: String) -> Result<HomeFeed, CoreError> {
     let trimmed = cookie.trim();
@@ -3081,6 +3111,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("SIGNATURE_CIPHER_ONLY"));
+    }
+
+    #[test]
+    #[ignore = "hits the live YouTube Music API"]
+    fn live_home_feed_pages_bring_new_shelves() {
+        let first = get_home_feed(None, "es".to_string()).expect("home");
+        let token = first.continuation_token.expect("home has a next page");
+        let second = get_home_feed_page(token, None, "es".to_string()).expect("page 2");
+        assert!(!second.sections.is_empty());
+        assert_ne!(first.sections, second.sections);
+        for id in ["FEmusic_explore", "FEmusic_charts"] {
+            let extra = get_browse_shelves(id.to_string(), None, "es".to_string()).expect(id);
+            assert!(!extra.sections.is_empty(), "{id} returned no shelves");
+            for s in &extra.sections {
+                println!("{id}: {} t={} c={}", s.title, s.tracks.len(), s.collections.len());
+            }
+        }
     }
 
     #[test]

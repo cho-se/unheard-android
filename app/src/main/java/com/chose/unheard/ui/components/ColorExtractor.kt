@@ -36,8 +36,19 @@ data class ShaderPalette(
             accent = Color(0xFFFFDDB8),
         )
 
+        private val DefaultGlass = ShaderPalette(
+            primary = Color(0xFF2F5E8C),
+            secondary = Color(0xFF6A4BA3),
+            deepBase = Color(0xFF070A12),
+            accent = Color(0xFFBFDCFF),
+        )
+
         fun defaultFor(style: AppThemeStyle): ShaderPalette =
-            if (style == AppThemeStyle.EXPRESIVO) DefaultWarm else DefaultMonochrome
+            when (style) {
+                AppThemeStyle.EXPRESIVO -> DefaultWarm
+                AppThemeStyle.SIMPLE -> DefaultMonochrome
+                AppThemeStyle.LIQUID_GLASS -> DefaultGlass
+            }
     }
 }
 

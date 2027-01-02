@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.chose.unheard.R
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.i18n.tr
 import com.chose.unheard.ui.components.AmbientShaderBackground
 import com.chose.unheard.ui.components.EqualizerGlyph
 import com.chose.unheard.ui.components.MorphingPlayButton
@@ -115,6 +116,21 @@ fun ThemeSelectionScreen(
             onSelect = { onSelectStyle(AppThemeStyle.SIMPLE) }
         )
         Spacer(Modifier.height(12.dp))
+        ThemeOption(
+            style = AppThemeStyle.LIQUID_GLASS,
+            title = "Liquid Glass",
+            description = tr(
+                "Cristal que curva lo que hay detrás",
+                "Glass that bends what is behind it",
+                "Vidro que curva o que está atrás",
+                "Kaca yang membiaskan isi di baliknya",
+                "Стекло, преломляющее всё за собой"
+            ),
+            warning = glassWarningText(),
+            selected = selectedStyle == AppThemeStyle.LIQUID_GLASS,
+            onSelect = { onSelectStyle(AppThemeStyle.LIQUID_GLASS) }
+        )
+        Spacer(Modifier.height(12.dp))
         ThemedCard(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp)) {
             ThemedSwitchRow(
                 title = strings.shaderToggleTitle,
@@ -137,6 +153,7 @@ private fun ThemeOption(
     description: String,
     selected: Boolean,
     onSelect: () -> Unit,
+    warning: String? = null,
 ) {
     val lang = LocalStrings.current.lang
     val own = remember(style, lang) { tokensForStyle(style, lang) }
@@ -189,7 +206,19 @@ private fun ThemeOption(
                 exit = shrinkVertically(UnheardMotion.expand(style, IntSize.VisibilityThreshold)) +
                     fadeOut(UnheardMotion.fade(140))
             ) {
-                LivePlayerPreview(modifier = Modifier.padding(top = 18.dp))
+                Column {
+                    LivePlayerPreview(modifier = Modifier.padding(top = 18.dp))
+                    if (warning != null) {
+                        Text(
+                            text = "${glassWarningTitle()}. $warning",
+                            color = own.textPrimary,
+                            fontFamily = own.bodyFont,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(top = 16.dp)
+                        )
+                    }
+                }
             }
         }
     }

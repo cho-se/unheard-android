@@ -6,19 +6,28 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.R
+import com.chose.unheard.data.AccentMode
 import com.chose.unheard.data.AppLanguage
 import com.chose.unheard.data.AppThemeStyle
+import com.chose.unheard.data.FontChoice
+import com.chose.unheard.data.UiSettings
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.i18n.stringsForLanguage
 
@@ -77,7 +86,9 @@ data class UnheardDesignTokens(
     val bodyFont: FontFamily,
     val monoFont: FontFamily,
 ) {
-    val isExpressive: Boolean get() = style == AppThemeStyle.EXPRESIVO
+    /** Liquid Glass shares the shapes and the choreography of Expresivo and only changes the material. */
+    val isExpressive: Boolean get() = style != AppThemeStyle.SIMPLE
+    val isGlass: Boolean get() = style == AppThemeStyle.LIQUID_GLASS
 }
 
 fun tokensForStyle(style: AppThemeStyle, lang: AppLanguage): UnheardDesignTokens {
@@ -141,12 +152,95 @@ fun tokensForStyle(style: AppThemeStyle, lang: AppLanguage): UnheardDesignTokens
             bodyFont = sans,
             monoFont = JetBrainsMonoFamily,
         )
+
+        // Cards are plain translucent sheets with a lit rim. Only the floating bars sample what is behind.
+        AppThemeStyle.LIQUID_GLASS -> UnheardDesignTokens(
+            style = AppThemeStyle.LIQUID_GLASS,
+            background = Color(0xFF070A12),
+            cardSurface = Color(0x14FFFFFF),
+            cardSelectedSurface = Color(0x2BFFFFFF),
+            inputSurface = Color(0x1CFFFFFF),
+            navSurface = Color(0xFF131824),
+            primaryFill = Color(0xFFBFDCFF),
+            onPrimaryFill = Color(0xFF08192B),
+            secondaryFill = Color(0x26FFFFFF),
+            disabledFill = Color(0x14FFFFFF),
+            onDisabledFill = Color(0xFF8C95A6),
+            textPrimary = Color(0xFFF6F9FF),
+            textSecondary = Color(0xFFCAD3E2),
+            textMuted = Color(0xFF9CA7BA),
+            borderSubtle = Color(0x2EFFFFFF),
+            borderStrong = Color(0xFFBFDCFF),
+            cardRadius = 30.dp,
+            buttonRadius = 29.dp,
+            inputRadius = 26.dp,
+            thumbRadius = 14.dp,
+            coverRadius = 38.dp,
+            borderWidth = 0.75.dp,
+            selectedBorderWidth = 1.25.dp,
+            headingFont = sans,
+            bodyFont = sans,
+            monoFont = JetBrainsMonoFamily,
+        )
     }
 }
 
-/** Rebuilds the tonal ladder of Expresivo around the accent of the song that is playing. */
-fun UnheardDesignTokens.tintedBy(accent: Color): UnheardDesignTokens {
+/** Applies the user's own choices on top of a theme. */
+private fun UnheardDesignTokens.personalised(ui: UiSettings): UnheardDesignTokens {
+    val family = when (ui.font) {
+        FontChoice.SANS -> headingFont
+        FontChoice.SYSTEM -> FontFamily.Default
+        FontChoice.SERIF -> FontFamily.Serif
+        FontChoice.MONO -> JetBrainsMonoFamily
+    }
+    return copy(
+        cardRadius = cardRadius * ui.cornerScale,
+        buttonRadius = buttonRadius * ui.cornerScale,
+        inputRadius = inputRadius * ui.cornerScale,
+        thumbRadius = thumbRadius * ui.cornerScale,
+        coverRadius = coverRadius * ui.cornerScale,
+        headingFont = family,
+        bodyFont = family,
+    ).blackened(ui)
+}
+
+private fun UnheardDesignTokens.blackened(ui: UiSettings): UnheardDesignTokens =
+    if (ui.amoledBlack) copy(background = Color.Black, navSurface = Color.Black) else this
+
+/** Accent picked by the user, or the one of the song when the theme or the user asks for it. */
+fun UnheardDesignTokens.accented(ui: UiSettings, songAccent: Color?): UnheardDesignTokens {
+    val accent = when (ui.accentMode) {
+        AccentMode.AUTO -> songAccent.takeIf { isExpressive }
+        AccentMode.SONG -> songAccent
+        AccentMode.FIXED -> Color(ui.accentColor)
+    } ?: return this
+    return tintedBy(accent).blackened(ui)
+}
+
+/** Rebuilds the colours of a theme around one accent. Simple keeps its pure black surfaces. */
+private fun UnheardDesignTokens.tintedBy(accent: Color): UnheardDesignTokens {
     fun tone(amount: Float) = lerp(Color(0xFF0B0B0B), accent, amount)
+    val onAccent = lerp(Color.Black, accent, 0.14f)
+    if (!isExpressive) return copy(primaryFill = accent, onPrimaryFill = onAccent, borderStrong = accent)
+    if (isGlass) {
+        fun sheet(alpha: Float) = lerp(Color.White, accent, 0.40f).copy(alpha = alpha)
+        return copy(
+            background = tone(0.04f),
+            navSurface = tone(0.10f),
+            cardSurface = sheet(0.08f),
+            inputSurface = sheet(0.11f),
+            disabledFill = sheet(0.08f),
+            cardSelectedSurface = sheet(0.18f),
+            borderSubtle = sheet(0.20f),
+            secondaryFill = sheet(0.16f),
+            primaryFill = accent,
+            onPrimaryFill = onAccent,
+            borderStrong = accent,
+            textPrimary = lerp(Color.White, accent, 0.06f),
+            textSecondary = lerp(Color(0xFFD2D2D2), accent, 0.18f),
+            textMuted = lerp(Color(0xFFA8A8A8), accent, 0.16f),
+        )
+    }
     return copy(
         background = tone(0.03f),
         navSurface = tone(0.07f),
@@ -157,7 +251,7 @@ fun UnheardDesignTokens.tintedBy(accent: Color): UnheardDesignTokens {
         borderSubtle = tone(0.20f),
         secondaryFill = tone(0.24f),
         primaryFill = accent,
-        onPrimaryFill = lerp(Color.Black, accent, 0.14f),
+        onPrimaryFill = onAccent,
         borderStrong = accent,
         textPrimary = lerp(Color.White, accent, 0.08f),
         textSecondary = lerp(Color(0xFFCBCBCB), accent, 0.20f),
@@ -169,13 +263,22 @@ val LocalUnheardTokens = staticCompositionLocalOf {
     tokensForStyle(AppThemeStyle.SIMPLE, AppLanguage.ES)
 }
 
+val LocalUiSettings = staticCompositionLocalOf { UiSettings() }
+
+private object NoHaptics : HapticFeedback {
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
+}
+
 @Composable
 fun UnheardTheme(
     style: AppThemeStyle,
     language: AppLanguage,
+    ui: UiSettings,
     content: @Composable () -> Unit,
 ) {
-    val tokens = tokensForStyle(style, language)
+    // Set before anything below asks for an animation spec.
+    UnheardMotion.level = ui.motion
+    val tokens = remember(style, language, ui) { tokensForStyle(style, language).personalised(ui) }
     val strings = stringsForLanguage(language)
 
     val colorScheme = darkColorScheme(
@@ -240,9 +343,15 @@ fun UnheardTheme(
         ),
     )
 
+    val density = LocalDensity.current
     CompositionLocalProvider(
         LocalUnheardTokens provides tokens,
+        LocalUiSettings provides ui,
         LocalStrings provides strings,
+        LocalHapticFeedback provides if (ui.haptics) LocalHapticFeedback.current else NoHaptics,
+        LocalDensity provides remember(density, ui.textScale) {
+            if (ui.textScale == 1f) density else Density(density.density, density.fontScale * ui.textScale)
+        },
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
