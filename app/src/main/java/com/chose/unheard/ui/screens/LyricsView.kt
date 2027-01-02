@@ -1,5 +1,7 @@
 package com.chose.unheard.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -49,6 +51,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -80,6 +83,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -108,6 +112,7 @@ import com.chose.unheard.i18n.UnheardStrings
 import com.chose.unheard.i18n.tr
 import com.chose.unheard.playback.PlaybackUiState
 import com.chose.unheard.ui.LyricsUiState
+import com.chose.unheard.ui.TranslationState
 import com.chose.unheard.ui.components.FocusBlur
 import com.chose.unheard.ui.components.rememberFocusBlur
 import com.chose.unheard.ui.components.verticalEdgeFade
@@ -161,9 +166,19 @@ private fun lyricTextStyle(scale: Float = 1f): TextStyle {
     )
 }
 
+/** What the lyrics need to show a translation. [isAvailable] is false until the user connects an AI. */
+@Immutable
+internal class LyricsTranslation(
+    val isAvailable: Boolean,
+    val state: TranslationState,
+    val request: (lines: List<String>, language: String) -> Unit,
+)
+
 @Composable
-fun LyricsView(
+internal fun LyricsView(
     lyricsState: LyricsUiState,
+    translation: LyricsTranslation,
+    onReload: () -> Unit,
     livePlayback: () -> PlaybackUiState,
     accent: () -> Color,
     onSeekToMs: (Long) -> Unit,
@@ -190,10 +205,11 @@ fun LyricsView(
         val doc = lyricsState.document
         when {
             lyricsState.isLoading -> LyricsLoading()
-            doc == null || doc.parsed.lines.isEmpty() -> LyricsEmpty()
+            doc == null || doc.parsed.lines.isEmpty() -> LyricsEmpty(onReload)
             else -> LyricsStage(
                 lyricsState = lyricsState,
                 doc = doc,
+                translation = translation,
                 livePlayback = livePlayback,
                 accent = accent,
                 onSeekToMs = onSeekToMs,
@@ -202,7 +218,7 @@ fun LyricsView(
                 onOpenPanel = { showPanel = true }
             )
         }
-        LyricsPanel(visible = showPanel, onClose = { showPanel = false })
+        LyricsPanel(visible = showPanel, hasAi = translation.isAvailable, onClose = { showPanel = false })
     }
 }
 
@@ -229,7 +245,8 @@ private fun LyricsLoading() {
 }
 
 @Composable
-private fun LyricsEmpty() {
+private fun LyricsEmpty(onReload: () -> Unit) {
+    val context = LocalContext.current
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
     Column(
@@ -241,6 +258,20 @@ private fun LyricsEmpty() {
         Text(strings.lyricsEmptyTitle, style = MaterialTheme.typography.headlineMedium, color = tokens.textPrimary)
         Spacer(Modifier.height(8.dp))
         Text(strings.lyricsEmptySubtitle, style = MaterialTheme.typography.bodyLarge, color = tokens.textSecondary)
+        Spacer(Modifier.height(20.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
+            BarPill(tr("Buscar otra vez", "Search again", "Buscar de novo", "Cari lagi", "Искать снова"), filled = true, onClick = onReload)
+            BarPill(
+                text = tr("Subirla a Unheard Lyrics", "Upload it to Unheard Lyrics", "Enviar ao Unheard Lyrics", "Unggah ke Unheard Lyrics", "Загрузить в Unheard Lyrics"),
+                filled = false,
+                onClick = {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://cho-se.github.io/unheard-lyrics/"))) }
+                }
+            )
+        }
     }
 }
 
@@ -248,6 +279,7 @@ private fun LyricsEmpty() {
 private fun LyricsStage(
     lyricsState: LyricsUiState,
     doc: LyricDocument,
+    translation: LyricsTranslation,
     livePlayback: () -> PlaybackUiState,
     accent: () -> Color,
     onSeekToMs: (Long) -> Unit,
@@ -260,6 +292,14 @@ private fun LyricsStage(
     val rows = remember(doc.parsed.lines, synced) {
         if (synced) buildLyricRows(doc.parsed.lines) else doc.parsed.lines.map { LyricRow(0.0, 0.0, it.text.trim()) }
     }
+
+    val translating = ui.lyricsTranslate && translation.isAvailable
+    val appLanguage = tr("Español", "English", "Português", "Bahasa Indonesia", "Русский")
+    val language = ui.lyricsTranslateTo.ifBlank { appLanguage }
+    LaunchedEffect(rows, translating, language) {
+        if (translating) translation.request(rows.map { it.text }, language)
+    }
+    val translated = if (translating) translation.state.lines else emptyMap()
 
     // Advances only while audio plays. Read it from draw blocks or derived state, never in composition.
     val frame = rememberFrameClock { livePlayback().let { it.isPlaying && !it.isBuffering } }
@@ -276,11 +316,12 @@ private fun LyricsStage(
 
     Box(Modifier.fillMaxSize()) {
         when {
-            !synced -> StaticLyrics(rows)
-            ui.lyricsMode == LyricsMode.FOCUS -> FocusLyrics(rows, now, accent, seek)
+            !synced -> StaticLyrics(rows, translated)
+            ui.lyricsMode == LyricsMode.FOCUS -> FocusLyrics(rows, translated, now, accent, seek)
             else -> FlowLyrics(
                 key = "${doc.trackId}/${doc.provider}",
                 rows = rows,
+                translated = translated,
                 now = now,
                 accent = accent,
                 paused = paused,
@@ -292,6 +333,7 @@ private fun LyricsStage(
         LyricsBar(
             lyricsState = lyricsState,
             doc = doc,
+            translation = translation,
             showResume = synced && paused && ui.lyricsMode == LyricsMode.FLOW,
             onResume = { paused = false },
             onToggleVote = onToggleVote,
@@ -347,6 +389,7 @@ private class LyricWave {
 private fun FlowLyrics(
     key: Any,
     rows: List<LyricRow>,
+    translated: Map<String, String>,
     now: () -> Double,
     accent: () -> Color,
     paused: Boolean,
@@ -376,13 +419,16 @@ private fun FlowLyrics(
     }
 
     var anchored by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key, active, paused, ui.lyricsFocus) {
+    val measuredWith = remember(key) { intArrayOf(0) }
+    LaunchedEffect(key, active, paused, ui.lyricsFocus, translated.size) {
         if (paused) {
             wave.settle()
             return@LaunchedEffect
         }
         val target = active.coerceAtLeast(0)
-        if (!anchored) withFrameNanos { } // the first layout must exist before measuring against it
+        // The first layout must exist before measuring against it, and a translation makes every line taller.
+        if (!anchored || measuredWith[0] != translated.size) withFrameNanos { }
+        measuredWith[0] = translated.size
         val layout = listState.layoutInfo
         val window = layout.viewportSize.height - overscanPx * 2f
         val focusLine = overscanPx + window * ui.lyricsFocus
@@ -422,6 +468,7 @@ private fun FlowLyrics(
             itemsIndexed(items = rows, key = { index, _ -> index }) { index, row ->
                 LyricRowView(
                     row = row,
+                    translation = translated.under(row),
                     distance = if (active < 0) index + 1 else index - active,
                     now = now,
                     accent = accent,
@@ -440,7 +487,13 @@ private fun FlowLyrics(
 
 /** One line at a time, as large as it fits, with a hint of the next one. */
 @Composable
-private fun FocusLyrics(rows: List<LyricRow>, now: () -> Double, accent: () -> Color, onSeek: (Double) -> Unit) {
+private fun FocusLyrics(
+    rows: List<LyricRow>,
+    translated: Map<String, String>,
+    now: () -> Double,
+    accent: () -> Color,
+    onSeek: (Double) -> Unit,
+) {
     val active by remember(rows, now) { derivedStateOf { activeRowAt(rows, now()) } }
     val style = lyricTextStyle(scale = 1.28f)
     val hint = lyricTextStyle(scale = 0.62f)
@@ -469,7 +522,7 @@ private fun FocusLyrics(rows: List<LyricRow>, now: () -> Double, accent: () -> C
         ) { index ->
             Column(Modifier.fillMaxWidth()) {
                 rows.getOrNull(index)?.let {
-                    LyricRowView(row = it, distance = 0, now = now, accent = accent, style = style, onSeek = onSeek)
+                    LyricRowView(row = it, translation = translated.under(it), distance = 0, now = now, accent = accent, style = style, onSeek = onSeek)
                 }
                 val next = rows.getOrNull(index + 1)
                 if (next != null && !next.isBreak) {
@@ -490,7 +543,7 @@ private fun FocusLyrics(rows: List<LyricRow>, now: () -> Double, accent: () -> C
 }
 
 @Composable
-private fun StaticLyrics(rows: List<LyricRow>) {
+private fun StaticLyrics(rows: List<LyricRow>, translated: Map<String, String>) {
     val ui = LocalUiSettings.current
     val style = lyricTextStyle(scale = 0.74f)
     LazyColumn(
@@ -502,19 +555,43 @@ private fun StaticLyrics(rows: List<LyricRow>) {
             .verticalEdgeFade(top = 40.dp, bottom = 110.dp)
     ) {
         itemsIndexed(items = rows, key = { index, _ -> index }) { _, row ->
-            if (row.text.isEmpty()) Spacer(Modifier.height(14.dp)) else BasicText(
-                text = row.text,
-                style = style,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = 0.92f }
-            )
+            if (row.text.isEmpty()) Spacer(Modifier.height(14.dp)) else Column {
+                BasicText(
+                    text = row.text,
+                    style = style,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = 0.92f }
+                )
+                translated.under(row)?.let { TranslatedLine(it, style) }
+            }
         }
     }
 }
 
+/** Translation to show under a line, unless it says the same as the line. */
+private fun Map<String, String>.under(row: LyricRow): String? =
+    this[row.text]?.takeUnless { it.equals(row.text, ignoreCase = true) }
+
+@Composable
+private fun TranslatedLine(text: String, original: TextStyle) {
+    BasicText(
+        text = text,
+        style = original.copy(
+            fontSize = original.fontSize * 0.56f,
+            lineHeight = original.fontSize * 0.74f,
+            letterSpacing = 0.sp,
+            fontWeight = FontWeight.Normal,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .graphicsLayer { alpha = 0.78f }
+    )
+}
+
 /**
- * A line is one text node. While it is active its sung part is painted over the dim one with a soft edge,
+ * A line is one text node, with its [translation] below. While it is active its sung part is painted over the dim one with a soft edge,
  * from the positions the text layout already knows, so nothing but this node's own drawing is repeated.
  * [distance] counts lines from the active one: negative for the ones already sung.
  */
@@ -526,6 +603,7 @@ private fun LyricRowView(
     accent: () -> Color,
     style: TextStyle,
     onSeek: (Double) -> Unit,
+    translation: String? = null,
     blur: FocusBlur? = null,
     lift: () -> Float = { 0f },
 ) {
@@ -569,45 +647,49 @@ private fun LyricRowView(
         seek(toSec)
     }
 
-    BasicText(
-        text = row.text,
-        style = style,
-        onTextLayout = { layout.value = it },
-        modifier = layer
-            .then(
-                if (!ui.lyricsTapSeek) Modifier else Modifier
-                    .semantics { onClick { jump(row.startSec); true } }
-                    .pointerInput(row) {
-                        detectTapGestures { at ->
-                            val text = layout.value
-                            val words = row.words
-                            jump(
-                                if (text != null && words != null) {
-                                    words.startSec[words.wordOf(text.getOffsetForPosition(at))]
-                                } else {
-                                    row.startSec
-                                }
-                            )
+    Column(layer) {
+        BasicText(
+            text = row.text,
+            style = style,
+            onTextLayout = { layout.value = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (!ui.lyricsTapSeek) Modifier else Modifier
+                        .semantics { onClick { jump(row.startSec); true } }
+                        .pointerInput(row) {
+                            detectTapGestures { at ->
+                                val text = layout.value
+                                val words = row.words
+                                jump(
+                                    if (text != null && words != null) {
+                                        words.startSec[words.wordOf(text.getOffsetForPosition(at))]
+                                    } else {
+                                        row.startSec
+                                    }
+                                )
+                            }
                         }
+                )
+                .drawWithContent {
+                    val text = layout.value
+                    val f = focus.value.coerceIn(0f, 1f)
+                    if (f <= 0.01f || text == null) {
+                        drawContent()
+                        return@drawWithContent
                     }
-            )
-            .drawWithContent {
-                val text = layout.value
-                val f = focus.value.coerceIn(0f, 1f)
-                if (f <= 0.01f || text == null) {
-                    drawContent()
-                    return@drawWithContent
+                    val bright = if (ui.lyricsAccent) accent() else Color.White
+                    val glow = if (ui.lyricsGlow) Shadow(bright.copy(alpha = 0.55f * f), Offset.Zero, 18.dp.toPx()) else null
+                    if (row.words == null) {
+                        drawText(text, color = lerp(Color.White, bright, f), shadow = glow)
+                    } else {
+                        drawText(text, color = Color.White, alpha = lerpFloat(1f, ui.lyricsDim.coerceAtLeast(0.25f), f))
+                        drawSung(text, row.words, if (isActive) now() else Double.MAX_VALUE, bright, f, glow)
+                    }
                 }
-                val bright = if (ui.lyricsAccent) accent() else Color.White
-                val glow = if (ui.lyricsGlow) Shadow(bright.copy(alpha = 0.55f * f), Offset.Zero, 18.dp.toPx()) else null
-                if (row.words == null) {
-                    drawText(text, color = lerp(Color.White, bright, f), shadow = glow)
-                } else {
-                    drawText(text, color = Color.White, alpha = lerpFloat(1f, ui.lyricsDim.coerceAtLeast(0.25f), f))
-                    drawSung(text, row.words, if (isActive) now() else Double.MAX_VALUE, bright, f, glow)
-                }
-            }
-    )
+        )
+        if (translation != null) TranslatedLine(translation, style)
+    }
 }
 
 /** Paints everything up to the current word, and the word itself up to where the voice is. */
@@ -695,6 +777,7 @@ private fun BreakDots(
 private fun LyricsBar(
     lyricsState: LyricsUiState,
     doc: LyricDocument,
+    translation: LyricsTranslation,
     showResume: Boolean,
     onResume: () -> Unit,
     onToggleVote: () -> Unit,
@@ -728,6 +811,20 @@ private fun LyricsBar(
         if (isUnheard && lyricsState.voteNoticeRequired) {
             Text(
                 text = strings.lyricsVoteNeedAccount,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFFFFCB80),
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
+        val ui = LocalUiSettings.current
+        val update = LocalUpdateUi.current
+        val translating = ui.lyricsTranslate && translation.isAvailable
+        translation.state.problem?.takeIf { translating }?.let { problem ->
+            Text(
+                text = problem.message(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color(0xFFFFCB80),
                 modifier = Modifier
@@ -779,6 +876,16 @@ private fun LyricsBar(
                 }
             }
             Spacer(Modifier.width(8.dp))
+            if (translation.isAvailable) {
+                val translateLabel = tr("Traducir la letra", "Translate lyrics", "Traduzir a letra", "Terjemahkan lirik", "Перевести текст")
+                BarPill(
+                    text = if (translating && translation.state.isLoading) "文A…" else "文A",
+                    filled = translating,
+                    onClick = { update { it.copy(lyricsTranslate = !translating) } },
+                    modifier = Modifier.semantics { contentDescription = translateLabel }
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             BarPill(
                 text = "Aa",
                 filled = false,
@@ -821,7 +928,7 @@ private fun BarPill(text: String, filled: Boolean, onClick: (() -> Unit)?, modif
 
 /** Lyrics settings over the lower half, so every change can be seen on the lines above it. */
 @Composable
-private fun LyricsPanel(visible: Boolean, onClose: () -> Unit) {
+private fun LyricsPanel(visible: Boolean, hasAi: Boolean, onClose: () -> Unit) {
     val tokens = LocalUnheardTokens.current
     BackHandler(enabled = visible, onBack = onClose)
     AnimatedVisibility(
@@ -861,7 +968,10 @@ private fun LyricsPanel(visible: Boolean, onClose: () -> Unit) {
                         .fillMaxHeight()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp)
-                ) { LyricsSettingsPanel() }
+                ) {
+                    if (hasAi) TranslationSettings()
+                    LyricsSettingsPanel()
+                }
             }
         }
     }

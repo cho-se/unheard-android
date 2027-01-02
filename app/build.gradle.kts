@@ -16,8 +16,8 @@ android {
         applicationId = "com.chose.unheard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.0.0"
+        versionCode = 12
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -130,4 +130,6 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     testImplementation("junit:junit:4.13.2")
+    // Android only has empty stubs of org.json outside a phone
+    testImplementation("org.json:json:20240303")
 }

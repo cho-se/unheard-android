@@ -72,7 +72,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -128,13 +127,13 @@ import com.chose.unheard.ui.components.glassAmbient
 import com.chose.unheard.ui.components.glassEdge
 import com.chose.unheard.ui.components.glassSource
 import com.chose.unheard.ui.components.liquidGlass
-import com.chose.unheard.ui.components.rememberFocusBlur
 import com.chose.unheard.ui.components.rememberGlassBackdrop
 import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.accented
 import com.chose.unheard.ui.theme.lerpFloat
+import com.chose.unheard.ui.theme.rememberSmoothTokens
 import com.chose.unheard.ui.theme.segment
 import com.chose.unheard.ui.theme.themedInteractivePress
 import kotlin.math.absoluteValue
@@ -151,12 +150,13 @@ internal val LocalChromePadding = staticCompositionLocalOf { 0.dp }
 private val NavBarHeight = 64.dp
 private val GlassGap = 8.dp
 
-private enum class ShellSlot { CONTENT, SHEET, BOTTOM }
+private enum class ShellSlot { CONTENT, PLATE, SHEET, BOTTOM }
 
 /**
  * Stacks tab content, player sheet and bottom chrome in one pass. The chrome is measured first so the
  * content ends exactly where it starts, unless [underChrome] lets it run behind floating bars, and it is
- * drawn above the sheet so it can slide away over it.
+ * drawn above the sheet so it can slide away over it. Only the mini player's [plate] stays under the sheet,
+ * because the cover has to land on it.
  * Sheet and chrome are only placed while they can be seen, which also keeps them out of touch handling.
  */
 @Composable
@@ -165,12 +165,14 @@ private fun PlayerShellLayout(
     underChrome: Boolean,
     modifier: Modifier,
     content: @Composable () -> Unit,
+    plate: @Composable () -> Unit,
     player: @Composable () -> Unit,
     bottom: @Composable () -> Unit,
 ) {
     Layout(
         content = {
             Box(Modifier.layoutId(ShellSlot.CONTENT)) { content() }
+            Box(Modifier.layoutId(ShellSlot.PLATE)) { plate() }
             Box(Modifier.layoutId(ShellSlot.SHEET)) { player() }
             Column(Modifier.layoutId(ShellSlot.BOTTOM)) { bottom() }
         },
@@ -181,11 +183,13 @@ private fun PlayerShellLayout(
         fun slot(id: ShellSlot) = measurables.first { it.layoutId == id }
         val chrome = slot(ShellSlot.BOTTOM).measure(Constraints(minWidth = w, maxWidth = w, maxHeight = h))
         val body = slot(ShellSlot.CONTENT).measure(Constraints.fixed(w, if (underChrome) h else (h - chrome.height).coerceAtLeast(0)))
+        val under = slot(ShellSlot.PLATE).measure(Constraints(minWidth = w, maxWidth = w, maxHeight = h))
         val overlay = slot(ShellSlot.SHEET).measure(Constraints.fixed(w, h))
         // The mini player is the first thing in the chrome, so this is its resting top edge.
         sheet.travelPx = (h - chrome.height).coerceAtLeast(1).toFloat()
         layout(w, h) {
             body.place(0, 0)
+            if (!sheet.isFullyOpen) under.place(0, h - chrome.height)
             if (sheet.isVisible) overlay.place(0, 0)
             if (!sheet.isFullyOpen) chrome.place(0, h - chrome.height)
         }
@@ -222,6 +226,11 @@ fun MainShellScreen(
     val syncingPlaylists by viewModel.syncingPlaylists.collectAsState()
     val notice by viewModel.notice.collectAsState()
     val lyricsState by viewModel.lyricsState.collectAsState()
+    val translationState by viewModel.ai.translation.collectAsState()
+    val hasAi = prefs.aiProvider != null
+    val translation = remember(viewModel, translationState, hasAi) {
+        LyricsTranslation(hasAi, translationState) { lines, language -> viewModel.ai.translate(lines, language) }
+    }
     val recentTracks by viewModel.recentTracks.collectAsState()
     val favoriteTracks by viewModel.favoriteTracks.collectAsState()
 
@@ -265,17 +274,16 @@ fun MainShellScreen(
     LaunchedEffect(artUrl, baseTokens.style) {
         val extracted = artUrl?.let { extractPaletteFromArtworkUrl(context, it) }
         palette = extracted ?: ShaderPalette.defaultFor(baseTokens.style)
-        // Retinting the theme recomposes the whole shell once, so it waits for the cover to land.
+        // Retinting the theme recomposes the whole shell, so it waits for the cover to land.
         delay(600L)
         songAccent = extracted?.accent
     }
-    val tokens = remember(baseTokens, ui, songAccent) { baseTokens.accented(ui, songAccent) }
+    val tokens = rememberSmoothTokens(remember(baseTokens, ui, songAccent) { baseTokens.accented(ui, songAccent) })
     val backdrop = rememberGlassBackdrop()
     val updateUi: UpdateUi = remember(viewModel) { { viewModel.updateUi(it) } }
     // Lives here so that coming back to Home does not replay entrances already seen.
     val homeSeen = remember { mutableSetOf<Any>() }
-    val contentBlur = rememberFocusBlur(maxRadius = 10.dp, edge = TileMode.Clamp)
-    // Equalizers behind a moving or open player would force the blurred layer to redraw every frame.
+    // Equalizers behind a moving or open player would only make the animation dearer.
     val isContentPlaying = remember(isAudioPlaying, sheet) { { isAudioPlaying() && !sheet.isVisible } }
 
     LaunchedEffect(Unit) {
@@ -371,9 +379,6 @@ fun MainShellScreen(
                                 scaleY = s
                                 // A fully covered layer is skipped by the GPU.
                                 alpha = if (p >= 0.999f) 0f else 1f
-                                // Focus pull: pulling the player down brings the app back into focus.
-                                renderEffect = contentBlur.at(segment(p, 0.04f, 0.65f))
-                                clip = renderEffect != null
                             }
                     ) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -472,6 +477,7 @@ fun MainShellScreen(
                         }
                     } }
                 },
+                plate = { if (currentTrack != null) MiniPlayerPlate(livePlayback, sheet) },
                 player = {
                     FullScreenPlayerOverlay(
                         sheet = sheet,
@@ -480,6 +486,7 @@ fun MainShellScreen(
                         playback = playback,
                         livePlayback = livePlayback,
                         lyricsState = lyricsState,
+                        translation = translation,
                         favoriteIds = favoriteIds,
                         onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
                         onSeekToMs = { viewModel.playerController.seekTo(it) },
@@ -491,13 +498,13 @@ fun MainShellScreen(
                         onToggleFavorite = { viewModel.toggleFavorite(it) },
                         onToggleLyricVote = { viewModel.toggleCurrentLyricVote() },
                         onSelectLyricProvider = { viewModel.selectLyricProvider(it) },
+                        onReloadLyrics = { viewModel.reloadLyrics() },
                     )
                 },
                 bottom = {
                     if (currentTrack != null) {
                         PersistentMiniPlayerBar(
                             playback = playback,
-                            livePlayback = livePlayback,
                             sheet = sheet,
                             isFavorite = currentTrack.videoId in favoriteIds,
                             onTogglePlayPause = { viewModel.playerController.togglePlayPause() },

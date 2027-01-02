@@ -1,5 +1,6 @@
 package com.chose.unheard.ui.screens
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Canvas
@@ -45,12 +46,14 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Density
@@ -88,6 +91,7 @@ import com.chose.unheard.ui.components.YtmLoginWebViewDialog
 import com.chose.unheard.ui.components.glassAmbient
 import com.chose.unheard.ui.components.glassEdge
 import com.chose.unheard.ui.components.scaledCorner
+import com.chose.unheard.ui.maxRefreshRate
 import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
@@ -99,7 +103,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-internal enum class SettingsPage { APPEARANCE, HOME, PLAYER, LYRICS, MOTION, ACCOUNTS, STORAGE, ABOUT }
+internal enum class SettingsPage { APPEARANCE, THEMES, HOME, PLAYER, LYRICS, AI, MOTION, ACCOUNTS, STORAGE, ABOUT }
 
 /** Circle that grows out of the gear button until it covers the window. */
 private class CornerReveal(private val progress: Float, private val from: Offset) : Shape {
@@ -179,10 +183,12 @@ internal fun SettingsScreen(
                 ) {
                     when (shown) {
                         null -> SettingsIndex(onOpenPage)
-                        SettingsPage.APPEARANCE -> AppearancePage(viewModel, prefs)
+                        SettingsPage.APPEARANCE -> AppearancePage(viewModel, prefs, onOpenThemes = { onOpenPage(SettingsPage.THEMES) })
+                        SettingsPage.THEMES -> ThemesPage(viewModel, prefs, onOpenAi = { onOpenPage(SettingsPage.AI) })
                         SettingsPage.HOME -> HomePage()
                         SettingsPage.PLAYER -> PlayerPage(viewModel, prefs)
-                        SettingsPage.LYRICS -> LyricsPage()
+                        SettingsPage.LYRICS -> LyricsPage(hasAi = prefs.aiProvider != null)
+                        SettingsPage.AI -> AiPage(viewModel, prefs, onOpenThemes = { onOpenPage(SettingsPage.THEMES) })
                         SettingsPage.MOTION -> MotionPage(viewModel, prefs)
                         SettingsPage.ACCOUNTS -> AccountsPage(viewModel, prefs)
                         SettingsPage.STORAGE -> StoragePage(viewModel)
@@ -197,9 +203,11 @@ internal fun SettingsScreen(
 @Composable
 private fun SettingsPage.title(): String = when (this) {
     SettingsPage.APPEARANCE -> tr("Apariencia", "Appearance", "Aparência", "Tampilan", "Внешний вид")
+    SettingsPage.THEMES -> tr("Temas", "Themes", "Temas", "Tema", "Темы")
     SettingsPage.HOME -> LocalStrings.current.navHome
     SettingsPage.PLAYER -> tr("Reproductor", "Player", "Player", "Pemutar", "Плеер")
     SettingsPage.LYRICS -> LocalStrings.current.playerTabLyrics
+    SettingsPage.AI -> tr("Inteligencia artificial", "Artificial intelligence", "Inteligência artificial", "Kecerdasan buatan", "Искусственный интеллект")
     SettingsPage.MOTION -> tr("Animación", "Motion", "Animação", "Animasi", "Анимация")
     SettingsPage.ACCOUNTS -> tr("Cuentas", "Accounts", "Contas", "Akun", "Аккаунты")
     SettingsPage.STORAGE -> tr("Memoria", "Storage", "Memória", "Penyimpanan", "Память")
@@ -208,11 +216,13 @@ private fun SettingsPage.title(): String = when (this) {
 
 @Composable
 private fun SettingsPage.summary(): String = when (this) {
-    SettingsPage.APPEARANCE -> tr("Tema, color, letra e idioma", "Theme, color, font and language", "Tema, cor, fonte e idioma", "Tema, warna, font, dan bahasa", "Тема, цвет, шрифт и язык")
+    SettingsPage.APPEARANCE -> tr("Estilo, color, letra e idioma", "Style, color, font and language", "Estilo, cor, fonte e idioma", "Gaya, warna, font, dan bahasa", "Стиль, цвет, шрифт и язык")
+    SettingsPage.THEMES -> tr("Crea, importa y comparte", "Create, import and share", "Crie, importe e compartilhe", "Buat, impor, dan bagikan", "Создание, импорт и обмен")
     SettingsPage.HOME -> tr("Secciones, tamaño y pestañas", "Shelves, size and tabs", "Seções, tamanho e abas", "Rak, ukuran, dan tab", "Полки, размер и вкладки")
     SettingsPage.PLAYER -> tr("Portada, barra, gestos y temporizador", "Cover, seek bar, gestures and timer", "Capa, barra, gestos e timer", "Sampul, bilah, gestur, dan timer", "Обложка, полоса, жесты и таймер")
     SettingsPage.LYRICS -> tr("Estilo, tamaño, color y sincronía", "Style, size, color and sync", "Estilo, tamanho, cor e sincronia", "Gaya, ukuran, warna, dan sinkronisasi", "Стиль, размер, цвет и синхронность")
-    SettingsPage.MOTION -> tr("Velocidad, desenfoque y vibración", "Speed, blur and vibration", "Velocidade, desfoque e vibração", "Kecepatan, blur, dan getaran", "Скорость, размытие и вибрация")
+    SettingsPage.AI -> tr("Opcional: traduce letras y crea temas", "Optional: translate lyrics, create themes", "Opcional: traduza letras e crie temas", "Opsional: terjemahkan lirik, buat tema", "Необязательно: перевод текстов и темы")
+    SettingsPage.MOTION -> tr("Fluidez, velocidad y vibración", "Smoothness, speed and vibration", "Fluidez, velocidade e vibração", "Kelancaran, kecepatan, dan getaran", "Плавность, скорость и вибрация")
     SettingsPage.ACCOUNTS -> "Unheard, YouTube Music"
     SettingsPage.STORAGE -> tr("Caché e historial", "Cache and history", "Cache e histórico", "Cache dan riwayat", "Кэш и история")
     SettingsPage.ABOUT -> "v${BuildConfig.VERSION_NAME}"
@@ -230,6 +240,13 @@ private fun DrawScope.drawPageGlyph(page: SettingsPage, c: Color) {
             drawCircle(c, w * 0.38f, center, style = s)
             drawArc(c, -90f, 180f, true, at(0.12f, 0.12f), Size(w * 0.76f, w * 0.76f))
         }
+        SettingsPage.THEMES -> {
+            drawCircle(c, w * 0.38f, center, style = s)
+            drawCircle(c, w * 0.07f, at(0.33f, 0.40f))
+            drawCircle(c, w * 0.07f, at(0.55f, 0.30f))
+            drawCircle(c, w * 0.07f, at(0.70f, 0.50f))
+            drawCircle(c, w * 0.11f, at(0.45f, 0.67f))
+        }
         SettingsPage.HOME -> {
             box(0.12f, 0.12f, 0.32f, 0.32f, 0.08f)
             box(0.56f, 0.12f, 0.32f, 0.32f, 0.08f)
@@ -244,6 +261,22 @@ private fun DrawScope.drawPageGlyph(page: SettingsPage, c: Color) {
             line(0.14f, 0.22f, 0.72f, 0.22f)
             line(0.14f, 0.50f, 0.88f, 0.50f)
             line(0.14f, 0.78f, 0.52f, 0.78f)
+        }
+        SettingsPage.AI -> {
+            // Four-pointed star, the sign people already know for this.
+            fun star(x: Float, y: Float, r: Float) = drawPath(
+                Path().apply {
+                    moveTo(w * x, w * (y - r))
+                    quadraticTo(w * x, w * y, w * (x + r), w * y)
+                    quadraticTo(w * x, w * y, w * x, w * (y + r))
+                    quadraticTo(w * x, w * y, w * (x - r), w * y)
+                    quadraticTo(w * x, w * y, w * x, w * (y - r))
+                    close()
+                },
+                c
+            )
+            star(0.42f, 0.56f, 0.40f)
+            star(0.82f, 0.20f, 0.18f)
         }
         SettingsPage.MOTION -> {
             drawCircle(c, w * 0.20f, at(0.68f, 0.5f), style = s)
@@ -317,7 +350,7 @@ private fun SettingsIndex(onOpenPage: (SettingsPage) -> Unit) {
 private fun percent(v: Float): String = "${(v * 100).roundToInt()}%"
 
 @Composable
-private fun AppearancePage(viewModel: UnheardViewModel, prefs: UserPreferencesState) {
+private fun AppearancePage(viewModel: UnheardViewModel, prefs: UserPreferencesState, onOpenThemes: () -> Unit) {
     val strings = LocalStrings.current
     val ui = LocalUiSettings.current
     val update = LocalUpdateUi.current
@@ -345,6 +378,19 @@ private fun AppearancePage(viewModel: UnheardViewModel, prefs: UserPreferencesSt
             onSelect = {
                 if (it == AppThemeStyle.LIQUID_GLASS && prefs.themeStyle != it) askGlass = true else viewModel.setThemeStyle(it)
             }
+        )
+        prefs.customTheme?.let { theme ->
+            Text(
+                text = tr("Llevas puesto", "You are wearing", "Você está usando", "Sedang memakai", "Сейчас включена тема") + " “${theme.name}”. " +
+                    tr("Elegir un estilo lo quita.", "Choosing a style takes it off.", "Escolher um estilo tira o tema.", "Memilih gaya akan melepasnya.", "Выбор стиля её отключит."),
+                style = MaterialTheme.typography.bodyMedium,
+                color = LocalUnheardTokens.current.textSecondary
+            )
+        }
+        ThemedActionPillButton(
+            text = tr("Más temas", "More themes", "Mais temas", "Tema lainnya", "Другие темы"),
+            showArrowUpRight = false,
+            onClick = onOpenThemes
         )
         if (prefs.themeStyle == AppThemeStyle.LIQUID_GLASS) {
             Text(
@@ -603,9 +649,10 @@ private fun PlayerPage(viewModel: UnheardViewModel, prefs: UserPreferencesState)
 }
 
 @Composable
-private fun LyricsPage() {
+private fun LyricsPage(hasAi: Boolean) {
     LyricsPreview()
     Spacer(Modifier.height(14.dp))
+    if (hasAi) TranslationSettings()
     LyricsSettingsPanel()
 }
 
@@ -720,6 +767,7 @@ internal fun LyricsSettingsPanel() {
 
 @Composable
 private fun MotionPage(viewModel: UnheardViewModel, prefs: UserPreferencesState) {
+    val context = LocalContext.current
     val strings = LocalStrings.current
     val ui = LocalUiSettings.current
     val update = LocalUpdateUi.current
@@ -734,9 +782,36 @@ private fun MotionPage(viewModel: UnheardViewModel, prefs: UserPreferencesState)
             selected = ui.motion,
             onSelect = { v -> update { it.copy(motion = v) } }
         )
+        val topRate = remember(context) { (context as? Activity)?.maxRefreshRate() ?: 60 }
+        if (topRate > 60) {
+            ThemedSwitchRow(
+                title = tr("Máxima fluidez", "Maximum smoothness", "Fluidez máxima", "Kelancaran maksimal", "Максимальная плавность"),
+                description = tr(
+                    "Usa los $topRate Hz de tu pantalla en todas las animaciones. Gasta más batería",
+                    "Uses all $topRate Hz of your screen for every animation. Takes more battery",
+                    "Usa os $topRate Hz da sua tela em todas as animações. Gasta mais bateria",
+                    "Memakai $topRate Hz layarmu untuk semua animasi. Lebih boros baterai",
+                    "Все анимации на $topRate Гц вашего экрана. Расходует больше батареи"
+                ),
+                checked = ui.highRefresh,
+                onCheckedChange = { v -> update { it.copy(highRefresh = v) } }
+            )
+        } else {
+            Text(
+                text = tr(
+                    "Tu pantalla llega a 60 Hz y las animaciones ya los usan todos.",
+                    "Your screen reaches 60 Hz and the animations already use all of them.",
+                    "Sua tela chega a 60 Hz e as animações já usam todos.",
+                    "Layarmu mencapai 60 Hz dan animasi sudah memakai semuanya.",
+                    "Ваш экран работает на 60 Гц, и анимации уже используют их все."
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = LocalUnheardTokens.current.textSecondary
+            )
+        }
         ThemedSwitchRow(
             title = tr("Efectos de desenfoque", "Blur effects", "Efeitos de desfoque", "Efek blur", "Эффекты размытия"),
-            description = tr("Al aparecer canciones y al abrir el reproductor", "When songs appear and the player opens", "Ao surgirem músicas e ao abrir o player", "Saat lagu muncul dan pemutar dibuka", "При появлении песен и открытии плеера"),
+            description = tr("Las canciones se enfocan al aparecer", "Songs come into focus as they appear", "As músicas entram em foco ao surgir", "Lagu menjadi fokus saat muncul", "Песни наводятся на резкость при появлении"),
             checked = ui.blur,
             onCheckedChange = { v -> update { it.copy(blur = v) } }
         )
@@ -774,6 +849,7 @@ private fun MotionPage(viewModel: UnheardViewModel, prefs: UserPreferencesState)
                     it.copy(
                         blur = false,
                         motion = MotionLevel.FAST,
+                        highRefresh = false,
                         glassQuality = GlassQuality.LIGHT,
                         lyricsGlow = false,
                         lyricsBlur = false,

@@ -6,7 +6,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -26,10 +30,13 @@ import com.chose.unheard.R
 import com.chose.unheard.data.AccentMode
 import com.chose.unheard.data.AppLanguage
 import com.chose.unheard.data.AppThemeStyle
+import com.chose.unheard.data.CustomTheme
 import com.chose.unheard.data.FontChoice
+import com.chose.unheard.data.MotionLevel
 import com.chose.unheard.data.UiSettings
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.i18n.stringsForLanguage
+import kotlinx.coroutines.delay
 
 val AlbertSansFamily = FontFamily(
     Font(R.font.albert_sans_regular, FontWeight.Normal),
@@ -85,6 +92,10 @@ data class UnheardDesignTokens(
     val headingFont: FontFamily,
     val bodyFont: FontFamily,
     val monoFont: FontFamily,
+    /** Dressed by a [CustomTheme]: its colours stay, and a song can only change the accent. */
+    val isCustom: Boolean = false,
+    /** The accent comes from the song unless the user chose otherwise. */
+    val followsSong: Boolean = style != AppThemeStyle.SIMPLE,
 ) {
     /** Round shapes and springs, which Expresivo and Liquid Glass have in common. */
     val isExpressive: Boolean get() = style != AppThemeStyle.SIMPLE
@@ -188,6 +199,37 @@ fun tokensForStyle(style: AppThemeStyle, lang: AppLanguage): UnheardDesignTokens
     }
 }
 
+/** Colours of a custom theme over the shapes of the style it is based on. */
+internal fun UnheardDesignTokens.dressed(theme: CustomTheme): UnheardDesignTokens {
+    val page = Color(theme.background)
+    val low = Color(theme.surface)
+    val high = Color(theme.surfaceHigh)
+    val strong = Color(theme.accent)
+    val words = Color(theme.text)
+    val quiet = Color(theme.textSecondary)
+    // Panels of Liquid Glass let the background through.
+    fun panel(color: Color, alpha: Float) = if (isGlass) color.copy(alpha = alpha) else color
+    return copy(
+        background = page,
+        cardSurface = panel(low, 0.50f),
+        cardSelectedSurface = panel(high, 0.72f),
+        inputSurface = panel(lerp(low, high, 0.5f), 0.55f),
+        navSurface = lerp(page, low, 0.6f),
+        primaryFill = strong,
+        onPrimaryFill = Color(theme.onAccent),
+        secondaryFill = panel(lerp(high, words, 0.07f), 0.70f),
+        disabledFill = panel(lerp(low, high, 0.5f), 0.45f),
+        onDisabledFill = lerp(quiet, page, 0.35f),
+        textPrimary = words,
+        textSecondary = quiet,
+        textMuted = lerp(quiet, page, 0.18f),
+        borderSubtle = panel(Color(theme.border), 0.70f),
+        borderStrong = strong,
+        isCustom = true,
+        followsSong = theme.accentFromSong,
+    )
+}
+
 /** Applies the user's own choices on top of a theme. */
 private fun UnheardDesignTokens.personalised(ui: UiSettings): UnheardDesignTokens {
     val family = when (ui.font) {
@@ -213,7 +255,7 @@ private fun UnheardDesignTokens.blackened(ui: UiSettings): UnheardDesignTokens =
 /** Accent picked by the user, or the one of the song when the theme or the user asks for it. */
 fun UnheardDesignTokens.accented(ui: UiSettings, songAccent: Color?): UnheardDesignTokens {
     val accent = when (ui.accentMode) {
-        AccentMode.AUTO -> songAccent.takeIf { isExpressive }
+        AccentMode.AUTO -> songAccent.takeIf { followsSong }
         AccentMode.SONG -> songAccent
         AccentMode.FIXED -> Color(ui.accentColor)
     } ?: return this
@@ -224,7 +266,7 @@ fun UnheardDesignTokens.accented(ui: UiSettings, songAccent: Color?): UnheardDes
 private fun UnheardDesignTokens.tintedBy(accent: Color): UnheardDesignTokens {
     fun tone(amount: Float) = lerp(Color(0xFF0B0B0B), accent, amount)
     val onAccent = lerp(Color.Black, accent, 0.14f)
-    if (!isExpressive) return copy(primaryFill = accent, onPrimaryFill = onAccent, borderStrong = accent)
+    if (!isExpressive || isCustom) return copy(primaryFill = accent, onPrimaryFill = onAccent, borderStrong = accent)
     if (isGlass) {
         fun sheet(alpha: Float) = lerp(Color.White, accent, 0.40f).copy(alpha = alpha)
         return copy(
@@ -262,6 +304,50 @@ private fun UnheardDesignTokens.tintedBy(accent: Color): UnheardDesignTokens {
     )
 }
 
+private fun lerp(from: UnheardDesignTokens, to: UnheardDesignTokens, t: Float): UnheardDesignTokens = to.copy(
+    background = lerp(from.background, to.background, t),
+    cardSurface = lerp(from.cardSurface, to.cardSurface, t),
+    cardSelectedSurface = lerp(from.cardSelectedSurface, to.cardSelectedSurface, t),
+    inputSurface = lerp(from.inputSurface, to.inputSurface, t),
+    navSurface = lerp(from.navSurface, to.navSurface, t),
+    primaryFill = lerp(from.primaryFill, to.primaryFill, t),
+    onPrimaryFill = lerp(from.onPrimaryFill, to.onPrimaryFill, t),
+    secondaryFill = lerp(from.secondaryFill, to.secondaryFill, t),
+    disabledFill = lerp(from.disabledFill, to.disabledFill, t),
+    onDisabledFill = lerp(from.onDisabledFill, to.onDisabledFill, t),
+    textPrimary = lerp(from.textPrimary, to.textPrimary, t),
+    textSecondary = lerp(from.textSecondary, to.textSecondary, t),
+    textMuted = lerp(from.textMuted, to.textMuted, t),
+    borderSubtle = lerp(from.borderSubtle, to.borderSubtle, t),
+    borderStrong = lerp(from.borderStrong, to.borderStrong, t),
+)
+
+private const val TINT_STEPS = 12
+private const val TINT_STEP_MS = 75L
+
+/**
+ * Glides from one set of colours to the next. Every step recomposes whatever reads a colour, so there are
+ * a dozen of them over 900 ms instead of one per frame: cheap enough for a slow phone, and close enough
+ * together to be seen as one movement.
+ */
+@Composable
+internal fun rememberSmoothTokens(target: UnheardDesignTokens): UnheardDesignTokens {
+    var shown by remember { mutableStateOf(target) }
+    LaunchedEffect(target) {
+        val from = shown
+        if (from.style == target.style && from != target && UnheardMotion.level != MotionLevel.MINIMAL) {
+            for (step in 1 until TINT_STEPS) {
+                val t = step / TINT_STEPS.toFloat()
+                shown = lerp(from, target, t * t * (3f - 2f * t))
+                delay(TINT_STEP_MS)
+            }
+        }
+        shown = target
+    }
+    // Another style changes the shapes too, and half of each would look broken.
+    return if (shown.style == target.style) shown else target
+}
+
 val LocalUnheardTokens = staticCompositionLocalOf {
     tokensForStyle(AppThemeStyle.SIMPLE, AppLanguage.ES)
 }
@@ -277,11 +363,15 @@ fun UnheardTheme(
     style: AppThemeStyle,
     language: AppLanguage,
     ui: UiSettings,
+    custom: CustomTheme? = null,
     content: @Composable () -> Unit,
 ) {
     // Set before anything below asks for an animation spec.
     UnheardMotion.level = ui.motion
-    val tokens = remember(style, language, ui) { tokensForStyle(style, language).personalised(ui) }
+    val tokens = remember(style, language, ui, custom) {
+        val base = tokensForStyle(style, language)
+        (if (custom != null) base.dressed(custom) else base).personalised(ui)
+    }
     val strings = stringsForLanguage(language)
 
     val colorScheme = darkColorScheme(

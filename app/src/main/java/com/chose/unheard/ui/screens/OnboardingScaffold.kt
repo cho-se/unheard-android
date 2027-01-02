@@ -36,10 +36,10 @@ import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
 
-private const val ONBOARDING_STEPS = 4
+private const val ONBOARDING_STEPS = 5
 
 /**
- * Shared frame of onboarding steps 2 to 4: progress on top, scrolling content, actions pinned to the
+ * Shared frame of onboarding steps 2 to 5: progress on top, scrolling content, actions pinned to the
  * bottom so the next step is always reachable. [backdrop] is empty everywhere except the theme step.
  */
 @Composable

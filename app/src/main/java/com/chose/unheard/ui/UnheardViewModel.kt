@@ -182,6 +182,9 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     /** Short confirmation shown over the navigation bar for a moment. */
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
+    val themes = ThemeManager(viewModelScope, prefsRepo, vault, ::say)
+    val ai = AiManager(appCtx, viewModelScope, prefsRepo, vault, themes, { uiPrefs.value }, ::say)
+
     private val _lyricsState = MutableStateFlow(LyricsUiState())
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
@@ -831,6 +834,13 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Asks every provider again, for lyrics that were uploaded after the song started. */
+    fun reloadLyrics() {
+        val track = playbackState.value.currentTrack ?: return
+        runCatching { clearLyricsCache() }
+        loadLyricsForTrack(track)
+    }
+
     fun selectLyricProvider(provider: LyricSourceProvider) {
         _lyricsState.update { curr ->
             val chosen = curr.alternatives.firstOrNull { it.provider == provider } ?: return@update curr
@@ -877,6 +887,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
             StreamResolverCache.clearAll()
             runCatching { clearLyricsCache() }
             localStore.clearHistory()
+            ai.clearSaved()
             runCatching {
                 appCtx.imageLoader.memoryCache?.clear()
                 appCtx.imageLoader.diskCache?.clear()

@@ -38,6 +38,8 @@ static ARTIST_TOPIC_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\s*-\s*topic\s*$").unwrap());
 static ARTIST_SPLIT_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\s+(?:feat\.?|ft\.?|featuring)\s+|\s*[,&×]\s*").unwrap());
+static BRACKETED_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}").unwrap());
 static COLLAPSE_SPACES_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
 
 // Lightweight TTML (<p begin="..." end="..."><span begin="..." end="...">word</span></p>) regexes
@@ -242,14 +244,76 @@ pub fn clean_track_metadata(
     }
 }
 
+/// Latin letter without its accent, so "Sadráck" and "SADRACK" compare equal.
+fn fold_accent(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'ī' | 'ı' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ő' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => 'u',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ç' | 'ć' | 'č' => 'c',
+        'š' | 'ś' | 'ş' | 'ș' => 's',
+        'ž' | 'ź' | 'ż' => 'z',
+        'ý' | 'ÿ' => 'y',
+        'ğ' => 'g',
+        'ł' => 'l',
+        'ř' => 'r',
+        'ё' => 'е',
+        _ => c,
+    }
+}
+
 fn normalize_for_match(s: &str) -> String {
     s.to_lowercase()
         .chars()
+        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
+        .map(fold_accent)
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Song name without version notes: "MENTIROSA (Extended Version)" gives "MENTIROSA".
+fn base_title(title: &str) -> String {
+    let stripped = BRACKETED_RE.replace_all(title, " ");
+    let collapsed = COLLAPSE_SPACES_RE.replace_all(stripped.trim(), " ").to_string();
+    if collapsed.is_empty() {
+        title.trim().to_string()
+    } else {
+        collapsed
+    }
+}
+
+fn contains_words(haystack: &str, needle: &str) -> bool {
+    format!(" {} ", haystack).contains(&format!(" {} ", needle))
+}
+
+/// How well an uploaded lyric fits the song: 0 is the same title, 1 a title inside the other.
+fn lyric_match_rank(row: &RawLyricRow, title: &str, artist: &str) -> Option<u8> {
+    let want_artist = normalize_for_match(artist);
+    let row_artist = normalize_for_match(&row.artist);
+    let artist_ok = want_artist.is_empty()
+        || row_artist.is_empty()
+        || contains_words(&row_artist, &want_artist)
+        || contains_words(&want_artist, &row_artist);
+    if !artist_ok {
+        return None;
+    }
+    let want = normalize_for_match(&base_title(title));
+    let have = normalize_for_match(&base_title(&row.title));
+    if want.is_empty() || have.is_empty() {
+        None
+    } else if want == have {
+        Some(0)
+    } else if contains_words(&want, &have) || contains_words(&have, &want) {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 fn classify_parsed_sync_kind(parsed: &ParsedLyrics) -> Option<LyricSyncKind> {
@@ -322,39 +386,6 @@ fn row_to_document(row: RawLyricRow) -> Option<LyricDocument> {
     })
 }
 
-#[cfg(test)]
-fn query_lyrics_endpoint(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    bearer: Option<&str>,
-) -> Result<Vec<RawLyricRow>, CoreError> {
-    let mut req = client.get(url).header("Accept", "application/json");
-    if let Some(tok) = bearer {
-        req = req.header("Authorization", format!("Bearer {}", tok));
-    }
-    let resp = req.send().map_err(|e| CoreError::Network {
-        reason: e.to_string(),
-    })?;
-    let status = resp.status().as_u16();
-    if status == 404 {
-        return Ok(Vec::new());
-    }
-    if !(200..=299).contains(&status) {
-        return Err(CoreError::Api {
-            status,
-            reason: format!("Lyrics API returned status {}", status),
-        });
-    }
-    let body = resp.text().map_err(|e| CoreError::Network {
-        reason: e.to_string(),
-    })?;
-    let parsed: LyricsListResponse =
-        serde_json::from_str(&body).map_err(|e| CoreError::Parse {
-            reason: format!("Invalid lyrics JSON: {}", e),
-        })?;
-    Ok(parsed.lyrics.unwrap_or_default())
-}
-
 async fn query_unheard_endpoint_async(
     client: &reqwest::Client,
     url: &str,
@@ -391,42 +422,23 @@ async fn fetch_unheard_provider_async(
         }
     }
 
-    // 2. Cleaned "{title} {artist}" search
-    for (q_title, q_artist) in [
-        (&meta.clean_title, &meta.primary_artist),
-        (&meta.raw_title, &meta.raw_artist),
-    ] {
-        if q_title.is_empty() {
-            continue;
-        }
-        let combined_q = if q_artist.is_empty() {
-            q_title.clone()
-        } else {
-            format!("{} {}", q_title, q_artist)
-        };
-        let search_url = format!(
-            "{}/api/lyrics?q={}&sort=votes",
-            base,
-            urlencoding::encode(&combined_q)
-        );
-        if let Some(rows) = query_unheard_endpoint_async(client, &search_url, bearer).await {
-            let norm_t = normalize_for_match(q_title);
-            let norm_a = normalize_for_match(q_artist);
-            for row in rows {
-                let rt = normalize_for_match(&row.title);
-                let ra = normalize_for_match(&row.artist);
-                let title_ok = norm_t.is_empty() || rt.contains(&norm_t) || norm_t.contains(&rt);
-                let artist_ok = norm_a.is_empty() || ra.is_empty() || ra.contains(&norm_a) || norm_a.contains(&ra);
-                if title_ok && artist_ok {
-                    if let Some(doc) = row_to_document(row) {
-                        return Some(doc);
-                    }
-                }
-            }
-        }
+    // 2. The same song is often on YouTube under several ids, and its lyrics were uploaded for only one
+    //    of them. Search by title alone and check the artist here, where accents can be ignored.
+    let query = base_title(&meta.clean_title);
+    if query.is_empty() {
+        return None;
     }
-
-    None
+    let search_url = format!("{}/api/lyrics?q={}&sort=votes", base, urlencoding::encode(&query));
+    let rows = query_unheard_endpoint_async(client, &search_url, bearer).await?;
+    let mut ranked: Vec<(u8, RawLyricRow)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            lyric_match_rank(&row, &meta.clean_title, &meta.primary_artist).map(|rank| (rank, row))
+        })
+        .collect();
+    // Stable, so equal matches keep the server's order by votes.
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().find_map(|(_, row)| row_to_document(row))
 }
 
 // ============================================================================
@@ -1178,73 +1190,16 @@ pub(crate) fn fetch_lyrics_with_base(
     artist: String,
     unheard_token: Option<String>,
 ) -> Result<Option<LyricDocument>, CoreError> {
-    let base = base_url.trim_end_matches('/');
-    let clean_track_id = track_id.trim();
-    let clean_title = title.trim();
-    let clean_artist = artist.trim();
-
-    let bearer = unheard_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| normalize_unheard_token(s).ok());
-
-    let client = build_http_client(12)?;
-
-    if !clean_track_id.is_empty() {
-        let exact_url = format!(
-            "{}/api/lyrics/{}",
-            base,
-            urlencoding::encode(clean_track_id)
-        );
-        if let Ok(rows) = query_lyrics_endpoint(client, &exact_url, bearer.as_deref()) {
-            if let Some(doc) = rows.into_iter().find_map(row_to_document) {
-                return Ok(Some(doc));
-            }
-        }
-    }
-
-    if !clean_title.is_empty() {
-        let combined_q = if clean_artist.is_empty() {
-            clean_title.to_string()
-        } else {
-            format!("{} {}", clean_title, clean_artist)
-        };
-        let search_url = format!(
-            "{}/api/lyrics?q={}&sort=votes",
-            base,
-            urlencoding::encode(&combined_q)
-        );
-        if let Ok(rows) = query_lyrics_endpoint(client, &search_url, bearer.as_deref()) {
-            if let Some(doc) = rows.into_iter().find_map(row_to_document) {
-                return Ok(Some(doc));
-            }
-        }
-
-        if !clean_artist.is_empty() {
-            let title_url = format!(
-                "{}/api/lyrics?q={}&sort=votes",
-                base,
-                urlencoding::encode(clean_title)
-            );
-            if let Ok(rows) = query_lyrics_endpoint(client, &title_url, bearer.as_deref()) {
-                let norm_title = normalize_for_match(clean_title);
-                let norm_artist = normalize_for_match(clean_artist);
-                if let Some(matched) = rows.into_iter().find(|r| {
-                    let rt = normalize_for_match(&r.title);
-                    let ra = normalize_for_match(&r.artist);
-                    (rt.contains(&norm_title) || norm_title.contains(&rt))
-                        && (ra.is_empty()
-                            || ra.contains(&norm_artist)
-                            || norm_artist.contains(&ra))
-                }) {
-                    return Ok(row_to_document(matched));
-                }
-            }
-        }
-    }
-
-    Ok(None)
+    let meta = clean_track_metadata(&title, &artist, None, 0);
+    let bearer = unheard_token.as_deref().and_then(|s| normalize_unheard_token(s).ok());
+    let client = shared_async_http_client()?;
+    Ok(shared_tokio_runtime()?.block_on(fetch_unheard_provider_async(
+        client,
+        base_url,
+        track_id.trim(),
+        &meta,
+        bearer.as_deref(),
+    )))
 }
 
 pub(crate) fn toggle_lyric_vote_with_base(
@@ -1559,6 +1514,38 @@ mod tests {
         assert_eq!(doc.id, "lyr-2");
         assert_eq!(doc.sync_kind, LyricSyncKind::LineByLine);
         assert_eq!(doc.parsed.lines[0].text, "Brilla");
+    }
+
+    #[test]
+    fn finds_lyrics_uploaded_for_another_video_of_the_same_song() {
+        const ROWS: &str = r#"{"lyrics":[
+            {"id":"other-artist","track_id":"a1234567890","title":"Mentirosa","artist":"Otro","content":"[00:01.00] no"},
+            {"id":"longer","track_id":"b1234567890","title":"Mentirosa de Noche","artist":"Sadráck","content":"[00:01.00] no"},
+            {"id":"right","track_id":"dhkcpVXCazY","title":"Mentirosa","artist":"Sadráck","content":"[00:01.00] si"}]}"#;
+        for (title, artist) in [
+            ("MENTIROSA (Extended Version)", "SADRACK"),
+            ("Mentirosa", "Sadráck, Alguien Más"),
+            ("mentirosa", "Sadra\u{0301}ck - Topic"),
+        ] {
+            let base = spawn_sequence_server(vec![("200 OK", r#"{"lyrics":[]}"#), ("200 OK", ROWS)]);
+            let doc = fetch_lyrics_with_base(&base, "caDhdDkxLMU".into(), title.into(), artist.into(), None)
+                .unwrap()
+                .expect("lyric of the other video");
+            assert_eq!(doc.id, "right", "{title} / {artist}");
+        }
+    }
+
+    #[test]
+    #[ignore = "hits the live Unheard Lyrics API"]
+    fn live_finds_uploaded_lyrics_from_another_video() {
+        for (id, title) in [("caDhdDkxLMU", "MENTIROSA (Extended Version)"), ("ASPDZSfnBIc", "MENTIROSA")] {
+            clear_lyrics_cache();
+            let bundle =
+                fetch_lyrics_bundle(id.into(), title.into(), "Sadráck".into(), None, 0, None, None).unwrap();
+            let doc = bundle.primary.expect("primary");
+            assert_eq!(doc.title, "Mentirosa");
+            assert_eq!(doc.provider, LyricSourceProvider::Unheard);
+        }
     }
 
     #[test]

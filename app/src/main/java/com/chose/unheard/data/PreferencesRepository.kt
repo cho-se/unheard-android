@@ -3,6 +3,7 @@ package com.chose.unheard.data
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -10,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 import java.util.Locale
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "unheard_preferences")
@@ -71,9 +73,18 @@ data class UserPreferencesState(
     val unheardAvatarUrl: String = "",
     val ytmConnected: Boolean = false,
     val ui: UiSettings = UiSettings(),
+    /** Theme that dresses [themeStyle], or `null` when that style is used as it comes. */
+    val customTheme: CustomTheme? = null,
+    val savedThemes: List<CustomTheme> = emptyList(),
+    val aiProvider: AiProvider? = null,
+    val aiModel: String = "",
 )
 
 class PreferencesRepository(private val context: Context) {
+
+    private companion object {
+        const val MAX_SAVED_THEMES = 60
+    }
 
     private object Keys {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
@@ -85,6 +96,11 @@ class PreferencesRepository(private val context: Context) {
         val UNHEARD_AVATAR_URL = stringPreferencesKey("unheard_avatar_url")
         val YTM_CONNECTED = booleanPreferencesKey("ytm_connected")
         val UI_SETTINGS = stringPreferencesKey("ui_settings")
+        val ACTIVE_THEME = stringPreferencesKey("active_theme")
+        val BEFORE_THEME = stringPreferencesKey("before_theme")
+        val SAVED_THEMES = stringPreferencesKey("saved_themes")
+        val AI_PROVIDER = stringPreferencesKey("ai_provider")
+        val AI_MODEL = stringPreferencesKey("ai_model")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.dataStore.data.map { prefs ->
@@ -99,6 +115,10 @@ class PreferencesRepository(private val context: Context) {
             unheardAvatarUrl = prefs[Keys.UNHEARD_AVATAR_URL] ?: "",
             ytmConnected = prefs[Keys.YTM_CONNECTED] ?: false,
             ui = UiSettings.fromJson(prefs[Keys.UI_SETTINGS]),
+            customTheme = prefs[Keys.ACTIVE_THEME]?.let(CustomTheme::parse),
+            savedThemes = CustomTheme.listFromJson(prefs[Keys.SAVED_THEMES]),
+            aiProvider = AiProvider.entries.firstOrNull { it.name == prefs[Keys.AI_PROVIDER] },
+            aiModel = prefs[Keys.AI_MODEL] ?: "",
         )
     }
 
@@ -107,7 +127,76 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setThemeStyle(style: AppThemeStyle) {
-        context.dataStore.edit { it[Keys.THEME_STYLE] = style.storageKey }
+        context.dataStore.edit {
+            it.removeCustomTheme()
+            it[Keys.THEME_STYLE] = style.storageKey
+        }
+    }
+
+    /** Puts a theme on. What it changes is remembered once, so taking it off brings the old look back. */
+    suspend fun applyTheme(theme: CustomTheme) {
+        context.dataStore.edit {
+            val ui = UiSettings.fromJson(it[Keys.UI_SETTINGS])
+            if (it[Keys.ACTIVE_THEME] == null) {
+                it[Keys.BEFORE_THEME] = JSONObject()
+                    .put("style", AppThemeStyle.fromKey(it[Keys.THEME_STYLE]).storageKey)
+                    .put("ui", ui.toJson())
+                    .toString()
+            }
+            it[Keys.ACTIVE_THEME] = theme.toJson()
+            it[Keys.THEME_STYLE] = theme.base.storageKey
+            it[Keys.UI_SETTINGS] = ui.copy(
+                accentMode = AccentMode.AUTO,
+                amoledBlack = false,
+                cornerScale = theme.corners,
+                font = theme.font,
+                coverShape = theme.cover,
+                sliderStyle = theme.slider,
+            ).toJson()
+        }
+    }
+
+    suspend fun clearTheme() {
+        context.dataStore.edit { it.removeCustomTheme() }
+    }
+
+    private fun MutablePreferences.removeCustomTheme() {
+        if (this[Keys.ACTIVE_THEME] == null) return
+        val before = this[Keys.BEFORE_THEME]?.let { raw -> runCatching { JSONObject(raw) }.getOrNull() }
+        val old = UiSettings.fromJson(before?.optString("ui"))
+        this[Keys.UI_SETTINGS] = UiSettings.fromJson(this[Keys.UI_SETTINGS]).copy(
+            accentMode = old.accentMode,
+            amoledBlack = old.amoledBlack,
+            cornerScale = old.cornerScale,
+            font = old.font,
+            coverShape = old.coverShape,
+            sliderStyle = old.sliderStyle,
+        ).toJson()
+        this[Keys.THEME_STYLE] = AppThemeStyle.fromKey(before?.optString("style")).storageKey
+        remove(Keys.ACTIVE_THEME)
+        remove(Keys.BEFORE_THEME)
+    }
+
+    /** Keeps a theme in the user's list. One with the same name is replaced. */
+    suspend fun saveTheme(theme: CustomTheme) {
+        context.dataStore.edit {
+            val rest = CustomTheme.listFromJson(it[Keys.SAVED_THEMES]).filterNot { old -> old.name == theme.name }
+            it[Keys.SAVED_THEMES] = CustomTheme.listToJson((listOf(theme) + rest).take(MAX_SAVED_THEMES))
+        }
+    }
+
+    suspend fun deleteTheme(theme: CustomTheme) {
+        context.dataStore.edit {
+            val rest = CustomTheme.listFromJson(it[Keys.SAVED_THEMES]).filterNot { old -> old.name == theme.name }
+            it[Keys.SAVED_THEMES] = CustomTheme.listToJson(rest)
+        }
+    }
+
+    suspend fun setAi(provider: AiProvider?, model: String) {
+        context.dataStore.edit {
+            if (provider == null) it.remove(Keys.AI_PROVIDER) else it[Keys.AI_PROVIDER] = provider.name
+            it[Keys.AI_MODEL] = model
+        }
     }
 
     suspend fun setShaderEnabled(enabled: Boolean) {
@@ -127,6 +216,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun skipOnboardingWithSimpleDefault() {
         context.dataStore.edit {
+            it.removeCustomTheme()
             it[Keys.THEME_STYLE] = AppThemeStyle.SIMPLE.storageKey
             it[Keys.ONBOARDING_COMPLETED] = true
         }

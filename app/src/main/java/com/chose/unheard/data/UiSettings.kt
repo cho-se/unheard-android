@@ -61,8 +61,13 @@ data class UiSettings(
     val lyricsWave: Boolean = true,
     val lyricsTapSeek: Boolean = true,
     val lyricsInfoBar: Boolean = true,
+    val lyricsTranslate: Boolean = false,
+    /** Name of the language as the user wrote it. Empty means the language of the app. */
+    val lyricsTranslateTo: String = "",
 
     val motion: MotionLevel = MotionLevel.FULL,
+    /** Asks the screen for its fastest mode. */
+    val highRefresh: Boolean = false,
     val blur: Boolean = true,
     val haptics: Boolean = true,
 ) {
@@ -105,7 +110,10 @@ data class UiSettings(
         put("lyricsWave", lyricsWave)
         put("lyricsTapSeek", lyricsTapSeek)
         put("lyricsInfoBar", lyricsInfoBar)
+        put("lyricsTranslate", lyricsTranslate)
+        put("lyricsTranslateTo", lyricsTranslateTo)
         put("motion", motion.name)
+        put("highRefresh", highRefresh)
         put("blur", blur)
         put("haptics", haptics)
     }.toString()
@@ -162,7 +170,10 @@ data class UiSettings(
                 lyricsWave = j.optBoolean("lyricsWave", d.lyricsWave),
                 lyricsTapSeek = j.optBoolean("lyricsTapSeek", d.lyricsTapSeek),
                 lyricsInfoBar = j.optBoolean("lyricsInfoBar", d.lyricsInfoBar),
+                lyricsTranslate = j.optBoolean("lyricsTranslate", d.lyricsTranslate),
+                lyricsTranslateTo = j.optString("lyricsTranslateTo", d.lyricsTranslateTo).take(40),
                 motion = j.enum("motion", d.motion),
+                highRefresh = j.optBoolean("highRefresh", d.highRefresh),
                 blur = j.optBoolean("blur", d.blur),
                 haptics = j.optBoolean("haptics", d.haptics),
             )

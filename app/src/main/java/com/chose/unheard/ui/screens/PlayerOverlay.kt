@@ -169,40 +169,30 @@ private fun PlaybackUiState.fractionAt(nowElapsedMs: Long): Float {
     return (interpolatedPositionMs(nowElapsedMs).toFloat() / total).coerceIn(0f, 1f)
 }
 
+/** The mini player rides the sheet's top edge upwards. Its plate and its content share this movement. */
+private fun Modifier.ridesSheet(sheet: PlayerSheetState, goneAt: Float): Modifier = graphicsLayer {
+    val p = sheet.progress()
+    compositingStrategy = CompositingStrategy.ModulateAlpha
+    translationY = -p * sheet.travelPx
+    alpha = 1f - segment(p, 0f, goneAt)
+}
+
 /**
- * Docked mini player. It rides the sheet's top edge upwards while its content fades out over the
- * first quarter of the gesture. The drag detector sits outside the moving layer so that finger
- * deltas are measured against a surface that does not move.
+ * Background and progress line of the mini player. The shell places it under the sheet, so the cover
+ * lands on top of it instead of sliding behind it.
  */
 @Composable
-internal fun PersistentMiniPlayerBar(
-    playback: PlaybackUiState,
-    livePlayback: () -> PlaybackUiState,
-    sheet: PlayerSheetState,
-    isFavorite: Boolean,
-    onTogglePlayPause: () -> Unit,
-    onSkipNext: () -> Unit,
-    onToggleFavorite: (Track) -> Unit,
-) {
-    val track = playback.currentTrack ?: return
+internal fun MiniPlayerPlate(livePlayback: () -> PlaybackUiState, sheet: PlayerSheetState) {
     val tokens = LocalUnheardTokens.current
-    val interaction = remember { MutableInteractionSource() }
     val tick = rememberElapsedTick { livePlayback().isPlaying && !sheet.isFullyOpen }
     val lineColor = tokens.primaryFill
     val lineTrack = tokens.borderSubtle
-
     Box(
-        modifier = Modifier
+        Modifier
             .padding(horizontal = miniPlayerMargin(tokens.style))
             .fillMaxWidth()
             .height(MiniPlayerHeight)
-            .playerSheetDrag(sheet)
-            .graphicsLayer {
-                val p = sheet.progress()
-                compositingStrategy = CompositingStrategy.ModulateAlpha
-                translationY = -p * sheet.travelPx
-                alpha = 1f - segment(p, 0f, 0.34f)
-            }
+            .ridesSheet(sheet, goneAt = 0.34f)
             .then(
                 when {
                     tokens.isGlass -> Modifier.liquidGlass(MiniPlayerHeight / 2) { segment(sheet.progress(), 0f, 0.10f) }
@@ -221,6 +211,34 @@ internal fun PersistentMiniPlayerBar(
                 drawRoundRect(lineTrack, Offset(inset, y), Size(w, h), r)
                 if (f > 0f) drawRoundRect(lineColor, Offset(inset, y), Size(w * f, h), r)
             }
+    )
+}
+
+/**
+ * Text and buttons of the docked mini player, over [MiniPlayerPlate]. They are gone before the cover has
+ * grown enough to reach them. The drag detector sits outside the moving layer so that finger deltas are
+ * measured against a surface that does not move.
+ */
+@Composable
+internal fun PersistentMiniPlayerBar(
+    playback: PlaybackUiState,
+    sheet: PlayerSheetState,
+    isFavorite: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+) {
+    val track = playback.currentTrack ?: return
+    val tokens = LocalUnheardTokens.current
+    val interaction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = Modifier
+            .padding(horizontal = miniPlayerMargin(tokens.style))
+            .fillMaxWidth()
+            .height(MiniPlayerHeight)
+            .playerSheetDrag(sheet)
+            .ridesSheet(sheet, goneAt = 0.12f)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -296,6 +314,7 @@ internal fun FullScreenPlayerOverlay(
     playback: PlaybackUiState,
     livePlayback: () -> PlaybackUiState,
     lyricsState: LyricsUiState,
+    translation: LyricsTranslation,
     favoriteIds: Set<String>,
     onTogglePlayPause: () -> Unit,
     onSeekToMs: (Long) -> Unit,
@@ -307,6 +326,7 @@ internal fun FullScreenPlayerOverlay(
     onToggleFavorite: (Track) -> Unit,
     onToggleLyricVote: () -> Unit,
     onSelectLyricProvider: (LyricSourceProvider) -> Unit,
+    onReloadLyrics: () -> Unit,
 ) {
     val track = playback.currentTrack ?: return
     val tokens = LocalUnheardTokens.current
@@ -326,7 +346,7 @@ internal fun FullScreenPlayerOverlay(
 
     val accentState = animateColorAsState(
         targetValue = when (ui.accentMode) {
-            AccentMode.AUTO -> if (tokens.isExpressive) palette.accent else tokens.primaryFill
+            AccentMode.AUTO -> if (tokens.followsSong) palette.accent else tokens.primaryFill
             AccentMode.SONG -> palette.accent
             AccentMode.FIXED -> tokens.primaryFill
         },
@@ -367,12 +387,10 @@ internal fun FullScreenPlayerOverlay(
             if (tokens.isGlass) {
                 GlassStage(
                     track = track,
-                    artUrl = hiArtUrl,
                     sheet = sheet,
                     backdrop = backdrop,
                     palette = palette,
                     showArtwork = shaderEnabled,
-                    coverShown = activePane == FullPlayerPane.COVER,
                 )
             } else {
                 AnimatedVisibility(
@@ -439,6 +457,8 @@ internal fun FullScreenPlayerOverlay(
                             FullPlayerPane.LYRICS -> Column(Modifier.fillMaxSize().padding(top = headerInset)) {
                                 LyricsView(
                                     lyricsState = lyricsState,
+                                    translation = translation,
+                                    onReload = onReloadLyrics,
                                     livePlayback = livePlayback,
                                     accent = accent,
                                     onSeekToMs = onSeekToMs,

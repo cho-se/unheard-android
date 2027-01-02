@@ -14,7 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed encrypted credential storage using AndroidKeyStore AES-256-GCM.
- * Keeps Unheard tokens and YouTube Music session cookies strictly local and encrypted.
+ * Keeps Unheard tokens, YouTube Music session cookies and the user's AI key strictly local and encrypted.
  */
 class SecureVault(context: Context) {
 
@@ -30,6 +30,8 @@ class SecureVault(context: Context) {
 
         private const val KEY_UNHEARD_TOKEN = "unheard_token"
         private const val KEY_YTM_COOKIES = "ytm_cookies"
+        private const val KEY_AI = "ai_key"
+        private const val KEY_AI_LOGIN = "ai_login"
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -100,4 +102,14 @@ class SecureVault(context: Context) {
     var ytmCookies: String?
         get() = getDecrypted(KEY_YTM_COOKIES)
         set(value) = putEncrypted(KEY_YTM_COOKIES, value)
+
+    /** Key of the AI service the user connected. */
+    var aiKey: String?
+        get() = getDecrypted(KEY_AI)
+        set(value) = putEncrypted(KEY_AI, value)
+
+    /** Secrets of a login that is waiting in the browser. */
+    var aiLogin: String?
+        get() = getDecrypted(KEY_AI_LOGIN)
+        set(value) = putEncrypted(KEY_AI_LOGIN, value)
 }

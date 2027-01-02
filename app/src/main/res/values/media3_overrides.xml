@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Icon of the media notification and of the player in the system's quick settings. Media3 looks it up by this name. -->
+    <drawable name="media3_notification_small_icon">@drawable/ic_notification_guitar</drawable>
+</resources>

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,15 +29,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
@@ -54,7 +49,6 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.chose.unheard.core.Track
 import com.chose.unheard.data.AppThemeStyle
-import com.chose.unheard.data.CoverShape
 import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.i18n.tr
@@ -73,7 +67,6 @@ import com.chose.unheard.ui.components.QueueGlyph
 import com.chose.unheard.ui.components.RepeatGlyph
 import com.chose.unheard.ui.components.ShaderPalette
 import com.chose.unheard.ui.components.ShuffleGlyph
-import com.chose.unheard.ui.components.SizedArtworkImage
 import com.chose.unheard.ui.components.SlidingSegmentedControl
 import com.chose.unheard.ui.components.SoftArtwork
 import com.chose.unheard.ui.components.glassAmbient
@@ -430,21 +423,18 @@ internal fun ExpressivePlayerPane(scene: PlayerScene, headerInset: Dp) = with(sc
 // Liquid Glass: the song fills the room and the controls float in front of it
 // ============================================================================
 
-/** Wash of the cover with its mirror image below it, which is what the glass in front bends. */
+/** Soft wash of the cover, which is what the glass in front bends. */
 @Composable
 internal fun GlassStage(
     track: Track,
-    artUrl: String,
     sheet: PlayerSheetState,
     backdrop: GlassBackdrop?,
     palette: ShaderPalette,
     showArtwork: Boolean,
-    coverShown: Boolean,
 ) {
     val tokens = LocalUnheardTokens.current
     val ui = LocalUiSettings.current
-    val mirror = animateFloatAsState(if (coverShown) 1f else 0f, UnheardMotion.fade(420), label = "cover_mirror")
-    LaunchedEffect(backdrop, track.videoId, coverShown, palette) {
+    LaunchedEffect(backdrop, track.videoId, palette) {
         // Fades below do not redraw the recording, so the glass is told to keep looking at it.
         if (backdrop != null) withTimeoutOrNull(1_200L) { while (true) withFrameNanos { backdrop.refresh() } }
     }
@@ -459,35 +449,6 @@ internal fun GlassStage(
             SoftArtwork(
                 url = track.bestThumbnailUrl(highRes = false),
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.85f * ui.shaderStrength }
-            )
-        }
-        if (ui.coverShape != CoverShape.VINYL) {
-            val side = playerCoverSize(bleeds = false)
-            val corners = RoundedCornerShape(tokens.coverRadius)
-            SizedArtworkImage(
-                url = artUrl,
-                targetSize = side,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(side)
-                    .graphicsLayer {
-                        val slot = sheet.coverSlot
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        val s = slot.width / size.width
-                        scaleX = s
-                        scaleY = -s
-                        translationX = slot.left
-                        translationY = slot.bottom + slot.height + 3.dp.toPx()
-                        alpha = if (slot.isEmpty) 0f else 0.62f * mirror.value * segment(sheet.progress(), 0.9f, 1f)
-                        compositingStrategy = CompositingStrategy.Offscreen
-                        shape = corners
-                        clip = true
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        // Like on a polished table: clear next to the cover and lost a little further away.
-                        drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black), blendMode = BlendMode.DstIn)
-                    }
             )
         }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)))
