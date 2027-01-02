@@ -58,12 +58,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -83,6 +85,7 @@ import com.chose.unheard.core.Track
 import com.chose.unheard.data.AppLanguage
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.UserPreferencesState
+import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.ui.HomeUiState
 import com.chose.unheard.ui.LibraryUiState
@@ -94,6 +97,7 @@ import com.chose.unheard.ui.components.HomeSkeletonLoader
 import com.chose.unheard.ui.components.LocalIsAudioPlaying
 import com.chose.unheard.ui.components.PlaybackErrorBanner
 import com.chose.unheard.ui.components.SearchGlyph
+import com.chose.unheard.ui.components.ShaderPalette
 import com.chose.unheard.ui.components.SlidingSegmentedControl
 import com.chose.unheard.ui.components.ThemedActionPillButton
 import com.chose.unheard.ui.components.ThemedCard
@@ -104,11 +108,16 @@ import com.chose.unheard.ui.components.ThemedSwitchRow
 import com.chose.unheard.ui.components.ThemedTextField
 import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.YtmLoginWebViewDialog
+import com.chose.unheard.ui.components.extractPaletteFromArtworkUrl
+import com.chose.unheard.ui.components.rememberFocusBlur
 import com.chose.unheard.ui.components.themedSurface
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
+import com.chose.unheard.ui.theme.segment
 import com.chose.unheard.ui.theme.themedInteractivePress
+import com.chose.unheard.ui.theme.tintedBy
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class MainTab { HOME, SEARCH, LIBRARY, SETTINGS }
@@ -157,7 +166,8 @@ fun MainShellScreen(
     prefs: UserPreferencesState,
     onRestartOnboarding: () -> Unit,
 ) {
-    val tokens = LocalUnheardTokens.current
+    val baseTokens = LocalUnheardTokens.current
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val sheet = rememberPlayerSheetState(prefs.themeStyle)
 
@@ -192,6 +202,23 @@ fun MainShellScreen(
         if (currentTrack == null) sheet.hideImmediately()
     }
 
+    val artUrl = currentTrack?.bestThumbnailUrl(highRes = true)
+    var palette by remember(baseTokens.style) { mutableStateOf(ShaderPalette.defaultFor(baseTokens.style)) }
+    var songAccent by remember(baseTokens.style) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(artUrl, baseTokens.style) {
+        val extracted = artUrl?.let { extractPaletteFromArtworkUrl(context, it) }
+        palette = extracted ?: ShaderPalette.defaultFor(baseTokens.style)
+        // Retinting the theme recomposes the whole shell once, so it waits for the cover to land.
+        delay(600L)
+        songAccent = extracted?.accent
+    }
+    val tokens = remember(baseTokens, songAccent) {
+        songAccent?.takeIf { baseTokens.isExpressive }?.let { baseTokens.tintedBy(it) } ?: baseTokens
+    }
+    val contentBlur = rememberFocusBlur(maxRadius = 16.dp, edge = TileMode.Clamp)
+    // Equalizers behind a moving or open player would force the blurred layer to redraw every frame.
+    val isContentPlaying = remember(isAudioPlaying, sheet) { { isAudioPlaying() && !sheet.isVisible } }
+
     LaunchedEffect(Unit) {
         viewModel.loadHomeFeed(force = false)
     }
@@ -207,21 +234,27 @@ fun MainShellScreen(
         viewModel.closeBrowseCollection()
     }
 
-    CompositionLocalProvider(LocalIsAudioPlaying provides isAudioPlaying) {
+    CompositionLocalProvider(
+        LocalUnheardTokens provides tokens,
+        LocalIsAudioPlaying provides isAudioPlaying
+    ) {
         PlayerShellLayout(
             sheet = sheet,
             content = {
-                Column(
+                CompositionLocalProvider(LocalIsAudioPlaying provides isContentPlaying) { Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(tokens.background)
                         .graphicsLayer {
                             val p = sheet.progress()
-                            val s = 1f - 0.04f * p
+                            val s = 1f - 0.06f * p
                             scaleX = s
                             scaleY = s
                             // A fully covered layer is skipped by the GPU.
                             alpha = if (p >= 0.999f) 0f else 1f
+                            // Focus pull: pulling the player down brings the app back into focus.
+                            renderEffect = contentBlur.at(segment(p, 0.04f, 0.65f))
+                            clip = renderEffect != null
                         }
                         .statusBarsPadding()
                 ) {
@@ -317,12 +350,13 @@ fun MainShellScreen(
                             onDismiss = { viewModel.playerController.dismissError() }
                         )
                     }
-                }
+                } }
             },
             player = {
                 FullScreenPlayerOverlay(
                     sheet = sheet,
                     shaderEnabled = prefs.shaderEnabled,
+                    palette = palette,
                     playback = playback,
                     livePlayback = livePlayback,
                     lyricsState = lyricsState,

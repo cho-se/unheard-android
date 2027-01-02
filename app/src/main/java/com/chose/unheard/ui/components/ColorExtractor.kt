@@ -20,6 +20,8 @@ data class ShaderPalette(
     val primary: Color,
     val secondary: Color,
     val deepBase: Color,
+    /** Light tint of the cover's strongest hue. Always light enough to carry dark text or icons. */
+    val accent: Color = lerp(primary, Color.White, 0.80f),
 ) {
     companion object {
         val DefaultMonochrome = ShaderPalette(
@@ -31,6 +33,7 @@ data class ShaderPalette(
             primary = Color(0xFF5A3F29),
             secondary = Color(0xFF33291F),
             deepBase = Color(0xFF12100E),
+            accent = Color(0xFFFFDDB8),
         )
 
         fun defaultFor(style: AppThemeStyle): ShaderPalette =
@@ -38,17 +41,42 @@ data class ShaderPalette(
     }
 }
 
-/** Pastel tint of the cover, light enough to always carry dark text or icons. */
-fun ShaderPalette.softAccent(): Color = lerp(primary, Color.White, 0.76f)
+private const val HUE_BINS = 24
 
 /**
- * Ultra-fast dominant color extractor from album cover thumbnail (downsampled 24x24, zero Palette AAR bloat).
+ * Strongest hue of the cover, normalised to one lightness. Votes are weighted by saturation, so a small
+ * vivid logo beats a large grey background. `null` when the cover has no real colour.
+ */
+private fun vividAccent(pixels: IntArray): Color? {
+    val weight = FloatArray(HUE_BINS)
+    val hueSum = FloatArray(HUE_BINS)
+    val satSum = FloatArray(HUE_BINS)
+    val hsv = FloatArray(3)
+    for (px in pixels) {
+        android.graphics.Color.colorToHSV(px, hsv)
+        if (hsv[2] < 0.15f) continue
+        val w = hsv[1] * hsv[1] * hsv[2]
+        val bin = (hsv[0] / 360f * HUE_BINS).toInt().coerceIn(0, HUE_BINS - 1)
+        weight[bin] += w
+        hueSum[bin] += hsv[0] * w
+        satSum[bin] += hsv[1] * w
+    }
+    val best = weight.indices.maxByOrNull { weight[it] } ?: return null
+    if (weight[best] < pixels.size * 0.008f) return null
+    val hue = (hueSum[best] / weight[best]).coerceIn(0f, 360f)
+    val saturation = (0.35f + 0.6f * satSum[best] / weight[best]).coerceIn(0.45f, 0.90f)
+    return Color.hsl(hue, saturation, 0.78f)
+}
+
+/**
+ * Ultra-fast dominant color extractor from album cover thumbnail (downsampled 20x20, zero Palette AAR bloat).
+ * `null` when the cover cannot be loaded, so callers can keep the theme's own palette.
  */
 suspend fun extractPaletteFromArtworkUrl(
     context: Context,
     artworkUrl: String?,
-): ShaderPalette = withContext(Dispatchers.IO) {
-    if (artworkUrl.isNullOrBlank()) return@withContext ShaderPalette.DefaultMonochrome
+): ShaderPalette? = withContext(Dispatchers.IO) {
+    if (artworkUrl.isNullOrBlank()) return@withContext null
     try {
         val req = ImageRequest.Builder(context)
             .data(artworkUrl)
@@ -56,10 +84,10 @@ suspend fun extractPaletteFromArtworkUrl(
             .allowHardware(false)
             .build()
         val drawable = context.imageLoader.execute(req).drawable as? BitmapDrawable
-            ?: return@withContext ShaderPalette.DefaultMonochrome
+            ?: return@withContext null
         extractPaletteFromBitmap(drawable.bitmap)
     } catch (_: Throwable) {
-        ShaderPalette.DefaultMonochrome
+        null
     }
 }
 
@@ -126,5 +154,6 @@ fun extractPaletteFromBitmap(bitmap: Bitmap): ShaderPalette {
         blue = (c1.blue * 0.18f).coerceIn(0.025f, 0.11f),
         alpha = 1f
     )
-    return ShaderPalette(primary = c1, secondary = c2, deepBase = base)
+    val palette = ShaderPalette(primary = c1, secondary = c2, deepBase = base)
+    return vividAccent(pixels)?.let { palette.copy(accent = it) } ?: palette
 }

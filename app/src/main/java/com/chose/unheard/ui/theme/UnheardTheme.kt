@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -141,6 +142,27 @@ fun tokensForStyle(style: AppThemeStyle, lang: AppLanguage): UnheardDesignTokens
             monoFont = JetBrainsMonoFamily,
         )
     }
+}
+
+/** Rebuilds the tonal ladder of Expresivo around the accent of the song that is playing. */
+fun UnheardDesignTokens.tintedBy(accent: Color): UnheardDesignTokens {
+    fun tone(amount: Float) = lerp(Color(0xFF0B0B0B), accent, amount)
+    return copy(
+        background = tone(0.03f),
+        navSurface = tone(0.07f),
+        cardSurface = tone(0.09f),
+        inputSurface = tone(0.14f),
+        disabledFill = tone(0.14f),
+        cardSelectedSurface = tone(0.18f),
+        borderSubtle = tone(0.20f),
+        secondaryFill = tone(0.24f),
+        primaryFill = accent,
+        onPrimaryFill = lerp(Color.Black, accent, 0.14f),
+        borderStrong = accent,
+        textPrimary = lerp(Color.White, accent, 0.08f),
+        textSecondary = lerp(Color(0xFFCBCBCB), accent, 0.20f),
+        textMuted = lerp(Color(0xFFA0A0A0), accent, 0.14f),
+    )
 }
 
 val LocalUnheardTokens = staticCompositionLocalOf {

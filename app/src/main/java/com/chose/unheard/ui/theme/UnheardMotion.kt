@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
@@ -91,6 +93,16 @@ object UnheardMotion {
 
     fun directional(style: AppThemeStyle, forward: Boolean): ContentTransform =
         ContentTransform(enter(style, forward), exit(style, forward), sizeTransform = SizeTransform(clip = false))
+
+    /** Song title rolling like a counter. It snaps to its new height so the cover is not remeasured. */
+    fun titleRoll(style: AppThemeStyle, forward: Boolean): ContentTransform {
+        val dir = if (forward) 1 else -1
+        return ContentTransform(
+            slideInVertically(expand(style, IntOffset.VisibilityThreshold)) { it * dir / 2 } + fadeIn(fade(260)),
+            slideOutVertically(fade(200)) { -it * dir / 2 } + fadeOut(fade(140)),
+            sizeTransform = null
+        )
+    }
 
     /** Leaving onboarding is an arrival, not one more step sideways. */
     fun shellEnter(style: AppThemeStyle): EnterTransition =

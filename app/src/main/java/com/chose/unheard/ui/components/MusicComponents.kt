@@ -800,14 +800,7 @@ fun HeartGlyph(filled: Boolean, color: Color, size: Dp = 20.dp) {
         val w = this.size.width
         val h = this.size.height
         drawActivationRing(ring.value, tint.value, w * 0.62f)
-        val path = Path().apply {
-            moveTo(w * 0.50f, h * 0.86f)
-            cubicTo(w * 0.12f, h * 0.60f, w * 0.08f, h * 0.26f, w * 0.30f, h * 0.18f)
-            cubicTo(w * 0.42f, h * 0.14f, w * 0.50f, h * 0.24f, w * 0.50f, h * 0.30f)
-            cubicTo(w * 0.50f, h * 0.24f, w * 0.58f, h * 0.14f, w * 0.70f, h * 0.18f)
-            cubicTo(w * 0.92f, h * 0.26f, w * 0.88f, h * 0.60f, w * 0.50f, h * 0.86f)
-            close()
-        }
+        val path = heartPath(w, h)
         if (filled) {
             drawPath(path, tint.value)
         } else {

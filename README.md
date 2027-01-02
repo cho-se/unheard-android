@@ -34,10 +34,9 @@ Cliente nativo ultraligero de YouTube Music sin anuncios para Android (`com.chos
 
 ### 2. Motor Multimedia e Interfaz Nativa (`app/` — Compose + Media3)
 - **`UnheardPlaybackService`** — Reproducción en segundo plano con `MediaSessionService` + `ExoPlayer`, resolución *just-in-time* y renovación automática de enlaces caducados, controles en pantalla de bloqueo / notificación / Bluetooth, Audio Focus y buffers moderados para bajo consumo de RAM.
-- **3 temas visuales a 60fps (`graphicsLayer`):**
-  - **Expresivo** — Material 3 Expressive monocromático oscuro con físicas de resorte reales.
-  - **Simple** — Negro puro `#000000` y blanco `#FFFFFF` con transiciones editoriales rápidas.
-  - **Brutalista** — Neo-brutalista con bordes rectos, colapso mecánico de sombras duras y tipografía `Oswald` + `JetBrains Mono`.
+- **2 temas visuales, animados solo en fases de dibujo y layout (`graphicsLayer`):**
+  - **Expresivo** — Estilo Material 3 Expressive: formas que se transforman, resortes reales y color de acento tomado de la portada que suena.
+  - **Simple** — Negro puro `#000000` y blanco `#FFFFFF`, líneas finas y transiciones editoriales rápidas.
 - **Reproductor completo + Letras word-by-word:** Shader ambiental GPU (AGSL en Android 13+ / Canvas en API 26–32) alimentado con los colores dominantes de la portada (con pausa automática en segundo plano) y barrido de letras palabra por palabra a 60fps.
 - **5 idiomas en vivo (`ES`, `EN`, `PT`, `ID`, `RU`)** y bóveda local cifrada con `AndroidKeyStore` (`AES-256-GCM`).
 
