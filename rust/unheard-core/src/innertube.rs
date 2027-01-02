@@ -110,6 +110,29 @@ pub struct BrowseDetails {
     pub related: Vec<MediaCollectionItem>,
 }
 
+/// One shelf of an artist page. `more_*` open the full list when the shelf only shows its start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ArtistShelf {
+    pub title: String,
+    pub tracks: Vec<Track>,
+    pub collections: Vec<MediaCollectionItem>,
+    pub more_browse_id: Option<String>,
+    pub more_params: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ArtistPage {
+    pub browse_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub subscribers: Option<String>,
+    pub monthly_listeners: Option<String>,
+    pub thumbnails: Vec<Thumbnail>,
+    pub top_songs: Vec<Track>,
+    pub top_songs_browse_id: Option<String>,
+    pub shelves: Vec<ArtistShelf>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 pub enum AudioCodec {
     Opus,
@@ -645,6 +668,21 @@ fn classify_browse_kind(browse_id: &str, page_type: Option<&str>) -> MediaItemKi
     }
 }
 
+/// "Go to artist" or "Go to album" entry of an item's menu, for items whose text carries no link.
+fn menu_browse_id(item: &Value, wanted: MediaItemKind) -> Option<String> {
+    item.pointer("/menu/menuRenderer/items")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|entry| entry.pointer("/menuNavigationItemRenderer/navigationEndpoint/browseEndpoint"))
+        .find_map(|browse| {
+            let id = browse.get("browseId").and_then(Value::as_str)?;
+            let page = browse
+                .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                .and_then(Value::as_str)?;
+            (page.contains(if wanted == MediaItemKind::Artist { "ARTIST" } else { "ALBUM" })).then(|| id.to_string())
+        })
+}
+
 fn parse_responsive_list_item(
     item: &Value,
     fallback_artist: Option<&str>,
@@ -778,9 +816,9 @@ fn parse_responsive_list_item(
             video_id: vid,
             title,
             artist,
-            artist_id,
+            artist_id: artist_id.or_else(|| menu_browse_id(item, MediaItemKind::Artist)),
             album,
-            album_id,
+            album_id: album_id.or_else(|| menu_browse_id(item, MediaItemKind::Album)),
             duration_seconds: duration_sec,
             duration_text,
             thumbnails: thumbs,
@@ -857,9 +895,9 @@ fn parse_two_row_item(item: &Value) -> Option<ParsedMediaNode> {
             } else {
                 artist
             },
-            artist_id: None,
+            artist_id: menu_browse_id(item, MediaItemKind::Artist),
             album: None,
-            album_id: None,
+            album_id: menu_browse_id(item, MediaItemKind::Album),
             duration_seconds: 0,
             duration_text: String::new(),
             thumbnails: thumbs,
@@ -1160,8 +1198,142 @@ fn search_filter_params(filter: SearchFilter) -> Option<&'static str> {
         SearchFilter::Songs => Some("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
         SearchFilter::Albums => Some("EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D"),
         SearchFilter::Artists => Some("EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"),
-        SearchFilter::Playlists => Some("EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D"),
+        SearchFilter::Playlists => Some("EgWKAQIoAWoKEAkQBRAKEAMQBA%3D%3D"),
     }
+}
+
+/// Podcasts, episodes and personal profiles show up in unfiltered results and are not music.
+fn is_non_music_result(item: &Value) -> bool {
+    const KINDS: [&str; 7] = [
+        "episodio", "episode", "pódcast", "podcast", "perfil", "profile", "audiolibro",
+    ];
+    item.pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text/runs/0")
+        .filter(|run| run.get("navigationEndpoint").is_none())
+        .and_then(|run| run.get("text").and_then(Value::as_str))
+        .map(|kind| KINDS.contains(&kind.trim().to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// The highlighted first result: an artist, an album or a song, sometimes with a few songs of its own.
+fn parse_top_result_card(card: &Value, tracks: &mut Vec<Track>, collections: &mut Vec<MediaCollectionItem>) {
+    let title = card.get("title").map(runs_text).unwrap_or_default();
+    let subtitle = card.get("subtitle").map(runs_text).unwrap_or_default();
+    let endpoint = card.pointer("/title/runs/0/navigationEndpoint").or_else(|| card.get("onTap"));
+    let mut artist: Option<(String, String)> = None;
+
+    if let Some(node) = endpoint.filter(|_| !title.is_empty()) {
+        if let Some(browse) = node.get("browseEndpoint") {
+            if let Some(id) = browse.get("browseId").and_then(Value::as_str) {
+                let page = browse
+                    .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                    .and_then(Value::as_str);
+                let kind = classify_browse_kind(id, page);
+                if kind == MediaItemKind::Artist {
+                    artist = Some((title.clone(), id.to_string()));
+                }
+                collections.push(MediaCollectionItem {
+                    browse_id: id.to_string(),
+                    playlist_id: None,
+                    kind,
+                    title,
+                    subtitle,
+                    thumbnails: extract_thumbnails(card),
+                });
+            }
+        } else if let Some(id) = node.pointer("/watchEndpoint/videoId").and_then(Value::as_str) {
+            let empty = Vec::new();
+            let runs = card.pointer("/subtitle/runs").and_then(Value::as_array).unwrap_or(&empty);
+            let linked = |wanted: MediaItemKind| {
+                runs.iter().find_map(|r| {
+                    let b = r.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str)?;
+                    let text = r.get("text").and_then(Value::as_str)?.trim().to_string();
+                    (classify_browse_kind(b, None) == wanted).then(|| (text, b.to_string()))
+                })
+            };
+            let by = linked(MediaItemKind::Artist);
+            let album = linked(MediaItemKind::Album);
+            let duration = runs
+                .iter()
+                .filter_map(|r| r.get("text").and_then(Value::as_str))
+                .find(|t| parse_duration_text(t.trim()).is_some())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            tracks.push(Track {
+                video_id: id.to_string(),
+                title,
+                artist: by.as_ref().map(|a| a.0.clone()).unwrap_or_else(|| "YouTube Music".to_string()),
+                artist_id: by.map(|a| a.1),
+                album: album.as_ref().map(|a| a.0.clone()),
+                album_id: album.map(|a| a.1),
+                duration_seconds: parse_duration_text(&duration).unwrap_or(0),
+                duration_text: duration,
+                thumbnails: extract_thumbnails(card),
+                is_explicit: has_explicit_badge(card),
+            });
+        }
+    }
+
+    for entry in card.get("contents").and_then(Value::as_array).into_iter().flatten() {
+        let Some(item) = entry.get("musicResponsiveListItemRenderer") else { continue };
+        if is_non_music_result(item) {
+            continue;
+        }
+        match parse_responsive_list_item(item, None, None, &[]) {
+            Some(ParsedMediaNode::TrackItem(mut t)) => {
+                // Songs under an artist card leave the artist out.
+                if let Some((name, id)) = &artist {
+                    if t.artist_id.as_ref().map_or(true, |own| own == id) {
+                        t.artist = name.clone();
+                        t.artist_id = Some(id.clone());
+                    }
+                }
+                tracks.push(t);
+            }
+            Some(ParsedMediaNode::CollectionItem(c)) => collections.push(c),
+            None => {}
+        }
+    }
+}
+
+/// Search results in page order without repeats. Filtered pages put them in shelves, while the
+/// unfiltered one sends every result loose inside its own `itemSectionRenderer`, below a card.
+pub fn parse_search_json(root: &Value) -> (Vec<Track>, Vec<MediaCollectionItem>) {
+    fn walk(v: &Value, tracks: &mut Vec<Track>, collections: &mut Vec<MediaCollectionItem>) {
+        match v {
+            Value::Object(map) => {
+                if let Some(card) = map.get("musicCardShelfRenderer") {
+                    parse_top_result_card(card, tracks, collections);
+                    return;
+                }
+                let node = if let Some(item) = map.get("musicResponsiveListItemRenderer") {
+                    if is_non_music_result(item) {
+                        return;
+                    }
+                    parse_responsive_list_item(item, None, None, &[])
+                } else if let Some(item) = map.get("musicTwoRowItemRenderer") {
+                    parse_two_row_item(item)
+                } else {
+                    map.values().for_each(|val| walk(val, tracks, collections));
+                    return;
+                };
+                match node {
+                    Some(ParsedMediaNode::TrackItem(t)) => tracks.push(t),
+                    Some(ParsedMediaNode::CollectionItem(c)) => collections.push(c),
+                    None => {}
+                }
+            }
+            Value::Array(arr) => arr.iter().for_each(|val| walk(val, tracks, collections)),
+            _ => {}
+        }
+    }
+    let mut tracks = Vec::new();
+    let mut collections = Vec::new();
+    walk(root, &mut tracks, &mut collections);
+    let mut seen = std::collections::HashSet::new();
+    tracks.retain(|t| seen.insert(t.video_id.clone()));
+    collections.retain(|c| seen.insert(c.browse_id.clone()));
+    (tracks, collections)
 }
 
 #[uniffi::export]
@@ -1186,15 +1358,7 @@ pub fn search_music(
     }
 
     let json_val = post_ytm_json(YTM_BASE, "search", &body, cookie.as_deref())?;
-    let mut sections = Vec::new();
-    collect_shelves_from_value(&json_val, &mut sections, None, None, &[]);
-
-    let mut tracks = Vec::new();
-    let mut collections = Vec::new();
-    for sec in sections {
-        tracks.extend(sec.tracks);
-        collections.extend(sec.collections);
-    }
+    let (tracks, collections) = parse_search_json(&json_val);
 
     Ok(SearchResult {
         query: cleaned.to_string(),
@@ -1394,8 +1558,325 @@ pub fn get_browse_details(
     })
 }
 
+/// Artist page with its shelves kept apart, unlike `get_browse_details`, which flattens them.
+pub fn parse_artist_page_json(browse_id: &str, root: &Value) -> ArtistPage {
+    let (name, _, description, thumbnails) = find_header_metadata(root);
+    let header = root.pointer("/header/musicImmersiveHeaderRenderer");
+    let text_at = |path: &str| {
+        header
+            .and_then(|h| h.pointer(path))
+            .map(runs_text)
+            .filter(|t| !t.is_empty())
+    };
+
+    let mut page = ArtistPage {
+        browse_id: browse_id.to_string(),
+        description,
+        subscribers: text_at("/subscriptionButton/subscribeButtonRenderer/subscriberCountText"),
+        monthly_listeners: text_at("/monthlyListenerCount"),
+        thumbnails,
+        top_songs: Vec::new(),
+        top_songs_browse_id: None,
+        shelves: Vec::new(),
+        name,
+    };
+
+    let contents = root
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array);
+    for entry in contents.into_iter().flatten() {
+        let (shelf, is_song_list) = match (entry.get("musicShelfRenderer"), entry.get("musicCarouselShelfRenderer")) {
+            (Some(s), _) => (s, true),
+            (_, Some(s)) => (s, false),
+            _ => continue,
+        };
+        let mut found = Vec::new();
+        collect_shelves_from_value(entry, &mut found, Some(page.name.as_str()), None, &page.thumbnails);
+        let Some(section) = found.into_iter().next() else { continue };
+        let more = shelf
+            .pointer("/title/runs/0/navigationEndpoint/browseEndpoint")
+            .or_else(|| {
+                shelf.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title/runs/0/navigationEndpoint/browseEndpoint")
+            })
+            .or_else(|| shelf.pointer("/bottomEndpoint/browseEndpoint"));
+        let field = |key: &str| more.and_then(|m| m.get(key)).and_then(Value::as_str).map(str::to_string);
+
+        if is_song_list && page.top_songs.is_empty() && !section.tracks.is_empty() {
+            page.top_songs = section.tracks;
+            page.top_songs_browse_id = field("browseId");
+        } else {
+            page.shelves.push(ArtistShelf {
+                title: section.title,
+                tracks: section.tracks,
+                collections: section.collections,
+                more_browse_id: field("browseId"),
+                more_params: field("params"),
+            });
+        }
+    }
+    page
+}
+
+#[uniffi::export]
+pub fn get_artist_page(
+    browse_id: String,
+    cookie: Option<String>,
+    lang: String,
+) -> Result<ArtistPage, CoreError> {
+    let id = browse_id.trim();
+    if id.is_empty() {
+        return Err(CoreError::InvalidInput {
+            reason: "browse_id cannot be empty".to_string(),
+        });
+    }
+    let body = json!({ "context": web_remix_context(&lang), "browseId": id });
+    let json_val = post_ytm_json(YTM_BASE, "browse", &body, cookie.as_deref())?;
+    let page = parse_artist_page_json(id, &json_val);
+    if page.name.is_empty() {
+        return Err(CoreError::Parse {
+            reason: "Artist page without a name".to_string(),
+        });
+    }
+    Ok(page)
+}
+
+/// Full list behind the "more" button of an artist shelf.
+#[uniffi::export]
+pub fn get_artist_shelf(
+    browse_id: String,
+    params: Option<String>,
+    cookie: Option<String>,
+    lang: String,
+) -> Result<HomeFeed, CoreError> {
+    let mut body = json!({ "context": web_remix_context(&lang), "browseId": browse_id });
+    if let Some(p) = params {
+        body["params"] = Value::String(p);
+    }
+    let json_val = post_ytm_json(YTM_BASE, "browse", &body, cookie.as_deref())?;
+    Ok(parse_home_feed_json(&json_val))
+}
+
 // ============================================================================
-// 4. Up Next / Radio Automix Queue
+// 4. Playlists of the signed-in account
+// ============================================================================
+
+const MAX_PLAYLIST_PAGES: usize = 30;
+
+struct PlaylistEntry {
+    track: Track,
+    /// Identifies this occurrence of the song, which is what YouTube Music needs to remove it.
+    set_video_id: Option<String>,
+}
+
+fn bare_playlist_id(raw: &str) -> String {
+    let id = raw.trim();
+    id.strip_prefix("VL").unwrap_or(id).to_string()
+}
+
+fn required_cookie(cookie: &str) -> Result<&str, CoreError> {
+    Some(cookie.trim())
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| CoreError::Unauthorized {
+            reason: "YouTube Music cookie is required to edit playlists".to_string(),
+        })
+}
+
+/// Songs of one playlist page and the token of the next one. Suggested songs live in another shelf
+/// of the same page, so only the playlist's own shelf is read.
+fn parse_playlist_page(root: &Value) -> (Vec<PlaylistEntry>, Option<String>) {
+    fn own_items(v: &Value) -> Option<(&Vec<Value>, Option<&Value>)> {
+        match v {
+            Value::Object(map) => {
+                for key in ["musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation"] {
+                    if let Some(shelf) = map.get(key) {
+                        return Some((shelf.get("contents")?.as_array()?, shelf.get("continuations")));
+                    }
+                }
+                if let Some(more) = map.get("appendContinuationItemsAction") {
+                    return Some((more.get("continuationItems")?.as_array()?, None));
+                }
+                map.values().find_map(own_items)
+            }
+            Value::Array(arr) => arr.iter().find_map(own_items),
+            _ => None,
+        }
+    }
+    let Some((items, continuations)) = own_items(root) else {
+        return (Vec::new(), None);
+    };
+    let mut entries = Vec::new();
+    let mut next = continuations.and_then(find_continuation_token);
+    for item in items {
+        if let Some(row) = item.get("musicResponsiveListItemRenderer") {
+            if let Some(ParsedMediaNode::TrackItem(track)) = parse_responsive_list_item(row, None, None, &[]) {
+                let set_video_id = row
+                    .pointer("/playlistItemData/playlistSetVideoId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                entries.push(PlaylistEntry { track, set_video_id });
+            }
+        } else if let Some(more) = item.get("continuationItemRenderer") {
+            next = more
+                .pointer("/continuationEndpoint/continuationCommand/token")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    // Newer pages wrap the command together with others.
+                    more.pointer("/continuationEndpoint/commandExecutorCommand/commands")
+                        .and_then(Value::as_array)
+                        .and_then(|all| {
+                            all.iter().find_map(|c| c.pointer("/continuationCommand/token").and_then(Value::as_str))
+                        })
+                })
+                .map(str::to_string)
+                .or(next);
+        }
+    }
+    (entries, next)
+}
+
+/// The whole playlist or an error: a partial list must never pass for the complete one.
+fn fetch_playlist(playlist_id: &str, cookie: Option<&str>) -> Result<Vec<PlaylistEntry>, CoreError> {
+    let mut body = json!({
+        "context": web_remix_context("es"),
+        "browseId": format!("VL{}", bare_playlist_id(playlist_id))
+    });
+    let mut all = Vec::new();
+    for _ in 0..MAX_PLAYLIST_PAGES {
+        let json_val = post_ytm_json(YTM_BASE, "browse", &body, cookie)?;
+        let (entries, next) = parse_playlist_page(&json_val);
+        if entries.is_empty() && next.is_some() {
+            break;
+        }
+        all.extend(entries);
+        match next {
+            Some(token) => body = json!({ "context": web_remix_context("es"), "continuation": token }),
+            None => return Ok(all),
+        }
+    }
+    Err(CoreError::Parse {
+        reason: "Playlist could not be read to its end".to_string(),
+    })
+}
+
+/// Every song of a playlist, following its pages.
+#[uniffi::export]
+pub fn get_playlist_tracks(
+    playlist_id: String,
+    cookie: Option<String>,
+) -> Result<Vec<Track>, CoreError> {
+    Ok(fetch_playlist(&playlist_id, cookie.as_deref())?
+        .into_iter()
+        .map(|e| e.track)
+        .collect())
+}
+
+/// Creates a private playlist in the user's account and returns its id.
+#[uniffi::export]
+pub fn create_ytm_playlist(
+    title: String,
+    video_ids: Vec<String>,
+    cookie: String,
+) -> Result<String, CoreError> {
+    let cookie = required_cookie(&cookie)?;
+    let name = title.trim();
+    if name.is_empty() {
+        return Err(CoreError::InvalidInput {
+            reason: "Playlist title cannot be empty".to_string(),
+        });
+    }
+    let body = json!({
+        "context": web_remix_context("es"),
+        "title": name,
+        "privacyStatus": "PRIVATE",
+        "videoIds": video_ids
+    });
+    let json_val = post_ytm_json(YTM_BASE, "playlist/create", &body, Some(cookie))?;
+    json_val
+        .get("playlistId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(bare_playlist_id)
+        .ok_or_else(|| CoreError::Parse {
+            reason: "YouTube Music did not return the new playlist".to_string(),
+        })
+}
+
+/// Edits that turn `remote` into the wanted playlist. Songs already there are not added twice.
+fn playlist_edit_actions(remote: &[PlaylistEntry], add: &[String], remove: &[String]) -> Vec<Value> {
+    let removals = remote
+        .iter()
+        .filter(|e| remove.contains(&e.track.video_id))
+        .filter_map(|e| {
+            e.set_video_id.as_ref().map(|set| {
+                json!({
+                    "action": "ACTION_REMOVE_VIDEO",
+                    "removedVideoId": e.track.video_id,
+                    "setVideoId": set
+                })
+            })
+        });
+    let additions = add
+        .iter()
+        .filter(|id| !remote.iter().any(|e| &e.track.video_id == *id))
+        .map(|id| json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": id }));
+    removals.chain(additions).collect()
+}
+
+fn edit_playlist(playlist_id: &str, actions: Vec<Value>, cookie: &str) -> Result<(), CoreError> {
+    let body = json!({
+        "context": web_remix_context("es"),
+        "playlistId": bare_playlist_id(playlist_id),
+        "actions": actions
+    });
+    let json_val = post_ytm_json(YTM_BASE, "browse/edit_playlist", &body, Some(cookie))?;
+    match json_val.get("status").and_then(Value::as_str) {
+        Some("STATUS_SUCCEEDED") => Ok(()),
+        other => Err(CoreError::Api {
+            status: 200,
+            reason: format!("Playlist edit rejected: {}", other.unwrap_or("no status")),
+        }),
+    }
+}
+
+/// Sends pending changes and returns the songs the playlist had before them, minus the removed ones.
+/// The songs in `add` are left for the caller to append, since a read right after a write can be stale.
+#[uniffi::export]
+pub fn sync_ytm_playlist(
+    playlist_id: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+    cookie: String,
+) -> Result<Vec<Track>, CoreError> {
+    let cookie = required_cookie(&cookie)?;
+    let remote = fetch_playlist(&playlist_id, Some(cookie))?;
+    let actions = playlist_edit_actions(&remote, &add, &remove);
+    if !actions.is_empty() {
+        edit_playlist(&playlist_id, actions, cookie)?;
+    }
+    Ok(remote
+        .into_iter()
+        .map(|e| e.track)
+        .filter(|t| !remove.contains(&t.video_id))
+        .collect())
+}
+
+#[uniffi::export]
+pub fn rename_ytm_playlist(playlist_id: String, title: String, cookie: String) -> Result<(), CoreError> {
+    let action = json!({ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title.trim() });
+    edit_playlist(&playlist_id, vec![action], required_cookie(&cookie)?)
+}
+
+#[uniffi::export]
+pub fn delete_ytm_playlist(playlist_id: String, cookie: String) -> Result<(), CoreError> {
+    let body = json!({
+        "context": web_remix_context("es"),
+        "playlistId": bare_playlist_id(&playlist_id)
+    });
+    post_ytm_json(YTM_BASE, "playlist/delete", &body, Some(required_cookie(&cookie)?)).map(|_| ())
+}
+
+// ============================================================================
+// 5. Up Next / Radio Automix Queue
 // ============================================================================
 
 pub fn parse_up_next_json(root: &Value) -> Vec<Track> {
@@ -1429,6 +1910,18 @@ pub fn parse_up_next_json(root: &Value) -> Vec<Track> {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
+                            let linked = |wanted: MediaItemKind| {
+                                pvr.pointer("/longBylineText/runs")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|r| {
+                                        r.pointer("/navigationEndpoint/browseEndpoint/browseId")
+                                            .and_then(Value::as_str)
+                                    })
+                                    .find(|id| classify_browse_kind(id, None) == wanted)
+                                    .map(str::to_string)
+                            };
                             let dur_txt = pvr.get("lengthText").map(runs_text).unwrap_or_default();
                             let dur_sec = parse_duration_text(&dur_txt).unwrap_or(0);
                             let mut thumbs = extract_thumbnails(pvr);
@@ -1443,9 +1936,9 @@ pub fn parse_up_next_json(root: &Value) -> Vec<Track> {
                                 video_id: vid.to_string(),
                                 title,
                                 artist,
-                                artist_id: None,
+                                artist_id: linked(MediaItemKind::Artist),
                                 album,
-                                album_id: None,
+                                album_id: linked(MediaItemKind::Album),
                                 duration_seconds: dur_sec,
                                 duration_text: dur_txt,
                                 thumbnails: thumbs,
@@ -1493,7 +1986,7 @@ pub fn get_up_next(video_id: String, cookie: Option<String>) -> Result<Vec<Track
 }
 
 // ============================================================================
-// 5. Multi-Client Direct Audio Stream Resolver + 4h RAM Cache + Lookahead
+// 6. Multi-Client Direct Audio Stream Resolver + 4h RAM Cache + Lookahead
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -3111,6 +3604,105 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("SIGNATURE_CIPHER_ONLY"));
+    }
+
+    fn list_item(title: &str, video: Option<&str>, kind_runs: Value) -> Value {
+        let mut item = json!({
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": title }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": kind_runs } } }
+            ]
+        });
+        if let Some(id) = video {
+            item["playlistItemData"] = json!({ "videoId": id, "playlistSetVideoId": format!("SET{id}") });
+        }
+        json!({ "musicResponsiveListItemRenderer": item })
+    }
+
+    #[test]
+    fn parses_unfiltered_search_with_card_and_loose_items() {
+        let artist_link = json!({ "browseEndpoint": { "browseId": "UCradiohead" } });
+        let mut album = list_item("OK Computer", None, json!([{ "text": "Álbum" }]));
+        album["musicResponsiveListItemRenderer"]["navigationEndpoint"] =
+            json!({ "browseEndpoint": { "browseId": "MPREb_ok" } });
+        let root = json!({ "contents": [
+            { "musicCardShelfRenderer": {
+                "title": { "runs": [{ "text": "Radiohead", "navigationEndpoint": artist_link }] },
+                "subtitle": { "runs": [{ "text": "Artista" }] },
+                "contents": [list_item("Creep", Some("AAAAAAAAAAA"), json!([{ "text": "Canción" }, { "text": "3:59" }]))]
+            } },
+            { "itemSectionRenderer": { "contents": [
+                list_item("Creep", Some("AAAAAAAAAAA"), json!([{ "text": "Canción" }]))
+            ] } },
+            { "itemSectionRenderer": { "contents": [
+                list_item("Entrevista", Some("BBBBBBBBBBB"), json!([{ "text": "Episodio" }]))
+            ] } },
+            { "itemSectionRenderer": { "contents": [album] } }
+        ] });
+        let (tracks, collections) = parse_search_json(&root);
+        assert_eq!(tracks.len(), 1, "repeats and podcasts are left out");
+        assert_eq!(tracks[0].artist, "Radiohead");
+        assert_eq!(tracks[0].artist_id.as_deref(), Some("UCradiohead"));
+        let kinds: Vec<_> = collections.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [MediaItemKind::Artist, MediaItemKind::Album]);
+    }
+
+    #[test]
+    fn playlist_pages_ignore_suggestions_and_edits_skip_known_songs() {
+        let root = json!({
+            "a": { "musicShelfRenderer": { "contents": [list_item("Sugerida", Some("SSSSSSSSSSS"), json!([]))] } },
+            "b": { "musicPlaylistShelfRenderer": { "contents": [
+                list_item("Uno", Some("AAAAAAAAAAA"), json!([])),
+                list_item("Dos", Some("BBBBBBBBBBB"), json!([])),
+                { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "NEXT" } } } }
+            ] } }
+        });
+        let (entries, next) = parse_playlist_page(&root);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(next.as_deref(), Some("NEXT"));
+
+        let add = vec!["AAAAAAAAAAA".to_string(), "CCCCCCCCCCC".to_string()];
+        let actions = playlist_edit_actions(&entries, &add, &["BBBBBBBBBBB".to_string()]);
+        assert_eq!(
+            actions,
+            [
+                json!({ "action": "ACTION_REMOVE_VIDEO", "removedVideoId": "BBBBBBBBBBB", "setVideoId": "SETBBBBBBBBBBB" }),
+                json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": "CCCCCCCCCCC" }),
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "hits the live YouTube Music API"]
+    fn live_search_artist_and_playlist() {
+        let all = search_music("radiohead".into(), SearchFilter::All, None).unwrap();
+        println!("all: {} tracks, {} collections", all.tracks.len(), all.collections.len());
+        for t in &all.tracks { println!("  {} | {} | {:?}", t.title, t.artist, t.artist_id); }
+        for c in &all.collections { println!("  {:?} {} | {}", c.kind, c.title, c.subtitle); }
+        assert!(all.tracks.len() > 3 && all.collections.len() > 3);
+        for f in [SearchFilter::Songs, SearchFilter::Albums, SearchFilter::Artists, SearchFilter::Playlists] {
+            let r = search_music("radiohead".into(), f, None).unwrap();
+            println!("{f:?}: {} {}", r.tracks.len(), r.collections.len());
+            assert!(r.tracks.len() + r.collections.len() > 2);
+        }
+
+        let artist = all.collections.iter().find(|c| c.kind == MediaItemKind::Artist).unwrap();
+        let page = get_artist_page(artist.browse_id.clone(), None, "es".into()).unwrap();
+        println!("{} {:?} {:?} thumbs {}", page.name, page.subscribers, page.monthly_listeners, page.thumbnails.len());
+        for s in &page.shelves {
+            println!("  {} t{} c{} {:?}", s.title, s.tracks.len(), s.collections.len(), s.more_browse_id);
+        }
+        assert!(!page.top_songs.is_empty() && page.shelves.len() > 2);
+        let more = page.shelves.iter().find(|s| s.more_params.is_some()).unwrap();
+        let full = get_artist_shelf(more.more_browse_id.clone().unwrap(), more.more_params.clone(), None, "es".into()).unwrap();
+        println!("more: {}", full.sections.iter().map(|s| s.collections.len()).sum::<usize>());
+        assert!(full.sections.iter().any(|s| s.collections.len() >= more.collections.len()));
+
+        let songs = get_playlist_tracks(page.top_songs_browse_id.unwrap(), None).unwrap();
+        println!("top songs playlist: {}", songs.len());
+        assert!(songs.len() > 100, "must follow pages");
+        let next = get_up_next("ZVgHPSyEIqk".into(), None).unwrap();
+        println!("up next with artist id: {}/{}", next.iter().filter(|t| t.artist_id.is_some()).count(), next.len());
     }
 
     #[test]

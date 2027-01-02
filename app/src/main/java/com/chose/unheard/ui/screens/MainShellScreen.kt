@@ -3,7 +3,14 @@ package com.chose.unheard.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,11 +36,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,11 +61,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -65,31 +81,40 @@ import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.core.MediaCollectionItem
 import com.chose.unheard.core.SearchFilter
 import com.chose.unheard.core.Track
+import com.chose.unheard.data.UserPlaylist
 import com.chose.unheard.data.UserPreferencesState
 import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.i18n.tr
 import com.chose.unheard.ui.LibraryUiState
+import com.chose.unheard.ui.PageContent
 import com.chose.unheard.ui.SearchUiState
 import com.chose.unheard.ui.UnheardViewModel
-import com.chose.unheard.ui.components.BrowseDetailsContent
+import com.chose.unheard.ui.components.AppActions
 import com.chose.unheard.ui.components.CollectionCardItem
+import com.chose.unheard.ui.components.LocalAppActions
 import com.chose.unheard.ui.components.LocalGlassBackdrop
 import com.chose.unheard.ui.components.LocalIsAudioPlaying
 import com.chose.unheard.ui.components.PlaybackErrorBanner
 import com.chose.unheard.ui.components.SearchGlyph
 import com.chose.unheard.ui.components.ShaderPalette
+import com.chose.unheard.ui.components.SizedArtworkImage
 import com.chose.unheard.ui.components.ThemedActionPillButton
 import com.chose.unheard.ui.components.ThemedCard
 import com.chose.unheard.ui.components.ThemedChip
@@ -98,7 +123,9 @@ import com.chose.unheard.ui.components.ThemedTextField
 import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.YtmLoginWebViewDialog
 import com.chose.unheard.ui.components.extractPaletteFromArtworkUrl
+import com.chose.unheard.ui.components.focusIn
 import com.chose.unheard.ui.components.glassAmbient
+import com.chose.unheard.ui.components.glassEdge
 import com.chose.unheard.ui.components.glassSource
 import com.chose.unheard.ui.components.liquidGlass
 import com.chose.unheard.ui.components.rememberFocusBlur
@@ -110,6 +137,8 @@ import com.chose.unheard.ui.theme.accented
 import com.chose.unheard.ui.theme.lerpFloat
 import com.chose.unheard.ui.theme.segment
 import com.chose.unheard.ui.theme.themedInteractivePress
+import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -188,7 +217,10 @@ fun MainShellScreen(
     val homeState by viewModel.homeState.collectAsState()
     val searchState by viewModel.searchState.collectAsState()
     val libraryState by viewModel.libraryState.collectAsState()
-    val browseState by viewModel.browseState.collectAsState()
+    val pages by viewModel.pages.collectAsState()
+    val playlists by viewModel.playlists.collectAsState()
+    val syncingPlaylists by viewModel.syncingPlaylists.collectAsState()
+    val notice by viewModel.notice.collectAsState()
     val lyricsState by viewModel.lyricsState.collectAsState()
     val recentTracks by viewModel.recentTracks.collectAsState()
     val favoriteTracks by viewModel.favoriteTracks.collectAsState()
@@ -203,7 +235,13 @@ fun MainShellScreen(
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     val settingsReveal = remember { Animatable(if (settingsOpen) 1f else 0f) }
     LaunchedEffect(settingsOpen) {
-        settingsReveal.animateTo(if (settingsOpen) 1f else 0f, UnheardMotion.fade(if (settingsOpen) 460 else 300))
+        if (settingsOpen) {
+            // The first frames build the whole screen. Started right away, the animation would skip over them.
+            repeat(3) { withFrameNanos { } }
+            settingsReveal.animateTo(1f, UnheardMotion.emphasized(680))
+        } else {
+            settingsReveal.animateTo(0f, UnheardMotion.emphasized(460))
+        }
     }
     val settingsVisible by remember { derivedStateOf { settingsOpen || settingsReveal.value > 0f } }
     val openSettings: (SettingsPage?) -> Unit = {
@@ -211,6 +249,8 @@ fun MainShellScreen(
         settingsPage = it
         settingsOpen = true
     }
+
+    val knownTracks = remember(recentTracks, favoriteTracks) { recentTracks + favoriteTracks }
 
     val currentTrack = playback.currentTrack
     val activeTrackId = currentTrack?.videoId
@@ -248,13 +288,39 @@ fun MainShellScreen(
         }
     }
 
-    val showingBrowseOverlay = browseState.isLoading || browseState.details != null
-    BackHandler(enabled = showingBrowseOverlay && !sheet.isExpanded) {
-        viewModel.closeBrowseCollection()
+    BackHandler(enabled = activeTab != MainTab.HOME && pages.isEmpty() && !sheet.isExpanded) { activeTab = MainTab.HOME }
+    BackHandler(enabled = pages.isNotEmpty() && !sheet.isExpanded) { viewModel.closePage() }
+
+    val screens = rememberSaveableStateHolder()
+    // A page that was closed is still needed while it slides away.
+    val pageMemory = remember { mutableMapOf<Int, PageMemory>() }
+    pages.forEach { entry -> pageMemory.getOrPut(entry.id) { PageMemory(entry.content) }.content = entry.content }
+    LaunchedEffect(pages) {
+        delay(1_500L)
+        val open = pages.mapTo(HashSet()) { it.id }
+        (pageMemory.keys - open).forEach { id ->
+            pageMemory.remove(id)
+            screens.removeState(id)
+        }
+    }
+
+    var menuTrack by remember { mutableStateOf<Track?>(null) }
+    var trackToAdd by remember { mutableStateOf<Track?>(null) }
+    var newPlaylist by remember { mutableStateOf<NewPlaylist?>(null) }
+    val actions = remember(viewModel, sheet) {
+        AppActions(
+            openMenu = { menuTrack = it },
+            openArtist = { track ->
+                if (sheet.isVisible) sheet.collapse()
+                // The cover is a stand-in until the photo arrives.
+                viewModel.openArtist(track.artist, track.artistId, track.bestThumbnailUrl(highRes = true))
+            },
+            addToPlaylist = { trackToAdd = it }
+        )
     }
 
     // Other animations move layers without redrawing them, so the glass is told to follow along.
-    LaunchedEffect(backdrop, activeTab, showingBrowseOverlay, browseState.details != null, palette) {
+    LaunchedEffect(backdrop, activeTab, pages, palette) {
         if (backdrop == null) return@LaunchedEffect
         withTimeoutOrNull(900L) {
             while (true) withFrameNanos { backdrop.refresh() }
@@ -272,14 +338,25 @@ fun MainShellScreen(
         LocalIsAudioPlaying provides isAudioPlaying,
         LocalGlassBackdrop provides backdrop,
         LocalChromePadding provides chromePadding,
-        LocalUpdateUi provides updateUi
+        LocalUpdateUi provides updateUi,
+        LocalAppActions provides actions
     ) {
         Box(Modifier.fillMaxSize()) {
             PlayerShellLayout(
                 sheet = sheet,
                 underChrome = tokens.isGlass,
                 // Settings cover everything once open, and a fully hidden layer costs the GPU nothing.
-                modifier = Modifier.graphicsLayer { alpha = if (settingsReveal.value >= 1f) 0f else 1f },
+                modifier = Modifier.graphicsLayer {
+                    val t = settingsReveal.value
+                    alpha = if (t >= 1f) 0f else 1f
+                    val s = 1f - 0.05f * t
+                    scaleX = s
+                    scaleY = s
+                }.drawWithContent {
+                    drawContent()
+                    val t = settingsReveal.value
+                    if (t > 0f) drawRect(Color.Black, alpha = 0.55f * t)
+                },
                 content = {
                     CompositionLocalProvider(LocalIsAudioPlaying provides isContentPlaying) { Column(
                         modifier = Modifier
@@ -298,79 +375,83 @@ fun MainShellScreen(
                                 renderEffect = contentBlur.at(segment(p, 0.04f, 0.65f))
                                 clip = renderEffect != null
                             }
-                            .statusBarsPadding()
                     ) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             AnimatedContent(
-                                targetState = if (showingBrowseOverlay) null else activeTab,
-                                transitionSpec = {
-                                    val from = initialState
-                                    val to = targetState
-                                    // `null` is the collection page, one level deeper than any tab.
-                                    val forward = to == null || (from != null && to > from)
-                                    UnheardMotion.directional(tokens.style, forward)
-                                },
+                                // Tabs are 0 to 2. Page ids are larger and grow, so deeper always means forward.
+                                targetState = pages.lastOrNull()?.id ?: activeTab.ordinal,
+                                transitionSpec = { UnheardMotion.directional(tokens.style, forward = targetState > initialState) },
                                 modifier = Modifier.fillMaxSize(),
-                                label = "main_tab"
-                            ) { targetTab ->
-                                when (targetTab) {
-                                    null -> BrowseDetailsContent(
-                                        isLoading = browseState.isLoading,
-                                        details = browseState.details,
-                                        activeTrackId = activeTrackId,
-                                        favoriteIds = favoriteIds,
-                                        onBack = { viewModel.closeBrowseCollection() },
-                                        onPlayAll = { list, shuffle -> viewModel.playCollectionTracks(list, shuffle) },
-                                        onPlayTrack = { track, list -> viewModel.playSingleTrackWithRadio(track, list) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                        bottomContentPadding = 8.dp + chromePadding
-                                    )
+                                label = "main_screen"
+                            ) { screen ->
+                                screens.SaveableStateProvider(screen) {
+                                    val memory = pageMemory[screen]
+                                    if (memory != null) {
+                                        PageScreen(
+                                            id = screen,
+                                            memory = memory,
+                                            viewModel = viewModel,
+                                            prefs = prefs,
+                                            playlists = playlists,
+                                            syncingPlaylists = syncingPlaylists,
+                                            activeTrackId = activeTrackId,
+                                            favoriteIds = favoriteIds
+                                        )
+                                    } else Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                                        when (MainTab.entries.getOrNull(screen)) {
+                                            null -> Unit
 
-                                    MainTab.HOME -> HomeTabContent(
-                                        homeState = homeState,
-                                        seen = homeSeen,
-                                        prefs = prefs,
-                                        recentTracks = recentTracks,
-                                        activeTrackId = activeTrackId,
-                                        favoriteIds = favoriteIds,
-                                        onRefresh = { viewModel.loadHomeFeed(force = true) },
-                                        onLoadMore = { viewModel.loadMoreHome() },
-                                        onOpenSettings = { openSettings(null) },
-                                        onOpenAccounts = { openSettings(SettingsPage.ACCOUNTS) },
-                                        onPlayTrack = { track, ctx -> viewModel.playSingleTrackWithRadio(track, ctx) },
-                                        onOpenCollection = { viewModel.openBrowseCollection(it) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                    )
+                                            MainTab.HOME -> HomeTabContent(
+                                                homeState = homeState,
+                                                seen = homeSeen,
+                                                prefs = prefs,
+                                                recentTracks = recentTracks,
+                                                activeTrackId = activeTrackId,
+                                                favoriteIds = favoriteIds,
+                                                onRefresh = { viewModel.loadHomeFeed(force = true) },
+                                                onLoadMore = { viewModel.loadMoreHome() },
+                                                onOpenSettings = { openSettings(null) },
+                                                onOpenAccounts = { openSettings(SettingsPage.ACCOUNTS) },
+                                                onPlayTrack = { track, ctx -> viewModel.playSingleTrackWithRadio(track, ctx) },
+                                                onOpenCollection = { viewModel.openCollection(it) },
+                                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                            )
 
-                                    MainTab.SEARCH -> SearchTabContent(
-                                        searchState = searchState,
-                                        activeTrackId = activeTrackId,
-                                        favoriteIds = favoriteIds,
-                                        onQueryChange = { viewModel.onSearchQueryChange(it) },
-                                        onSubmitSearch = { q, f -> viewModel.submitSearch(q, f) },
-                                        onOpenSettings = { openSettings(null) },
-                                        onPlayTrack = { track -> viewModel.playSingleTrackWithRadio(track) },
-                                        onOpenCollection = { viewModel.openBrowseCollection(it) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                    )
+                                            MainTab.SEARCH -> SearchTabContent(
+                                                searchState = searchState,
+                                                activeTrackId = activeTrackId,
+                                                favoriteIds = favoriteIds,
+                                                onQueryChange = { viewModel.onSearchQueryChange(it) },
+                                                onSubmitSearch = { q, f -> viewModel.submitSearch(q, f) },
+                                                onOpenSettings = { openSettings(null) },
+                                                knownTracks = knownTracks,
+                                                onPlayTrack = { track -> viewModel.playSingleTrackWithRadio(track) },
+                                                onOpenCollection = { viewModel.openCollection(it) },
+                                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                            )
 
-                                    MainTab.LIBRARY -> LibraryTabContent(
-                                        viewModel = viewModel,
-                                        prefs = prefs,
-                                        libraryState = libraryState,
-                                        favoriteTracks = favoriteTracks,
-                                        favoriteIds = favoriteIds,
-                                        activeTrackId = activeTrackId,
-                                        onOpenSettings = { openSettings(null) },
-                                        onPlayAllFavorites = { shuffle ->
-                                            viewModel.playCollectionTracks(favoriteTracks, shuffle)
-                                        },
-                                        onPlayTrack = { track, list ->
-                                            viewModel.playSingleTrackWithRadio(track, list)
-                                        },
-                                        onOpenCollection = { viewModel.openBrowseCollection(it) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                    )
+                                            MainTab.LIBRARY -> LibraryTabContent(
+                                                viewModel = viewModel,
+                                                prefs = prefs,
+                                                libraryState = libraryState,
+                                                favoriteTracks = favoriteTracks,
+                                                favoriteIds = favoriteIds,
+                                                activeTrackId = activeTrackId,
+                                                playlists = playlists,
+                                                onOpenPlaylist = { viewModel.openPlaylist(it.id) },
+                                                onCreatePlaylist = { newPlaylist = NewPlaylist(null) },
+                                                onOpenSettings = { openSettings(null) },
+                                                onPlayAllFavorites = { shuffle ->
+                                                    viewModel.playCollectionTracks(favoriteTracks, shuffle)
+                                                },
+                                                onPlayTrack = { track, list ->
+                                                    viewModel.playSingleTrackWithRadio(track, list)
+                                                },
+                                                onOpenCollection = { viewModel.openCollection(it) },
+                                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -432,7 +513,7 @@ fun MainShellScreen(
                             if (tab != activeTab) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                            if (showingBrowseOverlay) viewModel.closeBrowseCollection()
+                            viewModel.closeAllPages()
                             activeTab = tab
                         }
                     )
@@ -452,7 +533,175 @@ fun MainShellScreen(
                     onRestartOnboarding = onRestartOnboarding
                 )
             }
+
+            val chromeHeight = navInset + NavBarHeight + if (currentTrack != null) MiniPlayerHeight + GlassGap else 0.dp
+            NoticePill(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = chromeHeight + 16.dp))
         }
+
+        menuTrack?.let { track ->
+            TrackMenuSheet(
+                track = track,
+                isFavorite = track.videoId in favoriteIds,
+                onDismiss = { menuTrack = null },
+                onToggleFavorite = { viewModel.toggleFavorite(track) },
+                onPlayNext = { viewModel.playNext(track) },
+                onRadio = { viewModel.playSingleTrackWithRadio(track) },
+                onAddToPlaylist = { trackToAdd = track },
+                onOpenArtist = { actions.openArtist(track) },
+                onOpenAlbum = track.albumId?.let { id ->
+                    {
+                        if (sheet.isVisible) sheet.collapse()
+                        viewModel.openAlbum(track.album ?: track.title, id)
+                    }
+                }
+            )
+        }
+        trackToAdd?.let { track ->
+            AddToPlaylistSheet(
+                track = track,
+                playlists = playlists,
+                onDismiss = { trackToAdd = null },
+                onAdd = { viewModel.addToPlaylist(it, track) },
+                onCreate = { newPlaylist = NewPlaylist(track) }
+            )
+        }
+        newPlaylist?.let { request ->
+            PlaylistDialog(
+                title = newPlaylistLabel(),
+                initialName = "",
+                confirm = tr("Crear", "Create", "Criar", "Buat", "Создать"),
+                ytmConnected = prefs.ytmConnected,
+                onDismiss = { newPlaylist = null }
+            ) { name, linked ->
+                viewModel.createPlaylist(name, linked, first = request.first, open = request.first == null)
+            }
+        }
+    }
+}
+
+/** [first] is the song that started it, `null` when it is created from the library. */
+private class NewPlaylist(val first: Track?)
+
+/** Last state of an open page, and which parts of it have already played their entrance. */
+private class PageMemory(content: PageContent) {
+    var content by mutableStateOf(content)
+    val seen = mutableSetOf<Any>()
+}
+
+@Composable
+private fun PageScreen(
+    id: Int,
+    memory: PageMemory,
+    viewModel: UnheardViewModel,
+    prefs: UserPreferencesState,
+    playlists: List<UserPlaylist>,
+    syncingPlaylists: Set<String>,
+    activeTrackId: String?,
+    favoriteIds: Set<String>,
+) {
+    val onBack = { viewModel.closePage() }
+    val onRetry = { viewModel.loadPage(id) }
+    val onPlayTrack = { track: Track, list: List<Track> -> viewModel.playSingleTrackWithRadio(track, list) }
+    val onToggleFavorite = { track: Track -> viewModel.toggleFavorite(track) }
+    val inset = if (memory.content is PageContent.Artist) Modifier else Modifier.statusBarsPadding()
+    Box(inset.fillMaxSize()) {
+        when (val content = memory.content) {
+            // Its photo goes under the status bar, so it places its own insets.
+            is PageContent.Artist -> ArtistScreen(
+                ArtistScene(
+                    content = content,
+                    seen = memory.seen,
+                    activeTrackId = activeTrackId,
+                    favoriteIds = favoriteIds,
+                    onBack = onBack,
+                    onRetry = onRetry,
+                    onPlay = { shuffle -> content.page?.let { viewModel.playArtist(it, shuffle) } },
+                    onPlayTrack = onPlayTrack,
+                    onToggleFavorite = onToggleFavorite,
+                    onOpen = { viewModel.openCollection(it) },
+                    onOpenShelf = { title, browseId, params -> viewModel.openShelf(title, browseId, params) }
+                )
+            )
+
+            is PageContent.Collection -> CollectionPage(
+                content = content,
+                seen = memory.seen,
+                activeTrackId = activeTrackId,
+                favoriteIds = favoriteIds,
+                onBack = onBack,
+                onRetry = onRetry,
+                onPlayAll = { list, shuffle -> viewModel.playCollectionTracks(list, shuffle) },
+                onPlayTrack = onPlayTrack,
+                onToggleFavorite = onToggleFavorite,
+                onOpenCollection = { viewModel.openCollection(it) },
+                onSaveCopy = { viewModel.saveCopy(it) }
+            )
+
+            is PageContent.Shelf -> ShelfPage(
+                content = content,
+                seen = memory.seen,
+                activeTrackId = activeTrackId,
+                favoriteIds = favoriteIds,
+                onBack = onBack,
+                onRetry = onRetry,
+                onOpen = { viewModel.openCollection(it) },
+                onPlayTrack = onPlayTrack,
+                onToggleFavorite = onToggleFavorite
+            )
+
+            is PageContent.Playlist -> {
+                // A deleted playlist stays on screen while its page slides away.
+                val last = remember { arrayOfNulls<UserPlaylist>(1) }
+                playlists.firstOrNull { it.id == content.playlistId }?.let { last[0] = it }
+                last[0]?.let { playlist ->
+                    PlaylistPage(
+                        playlist = playlist,
+                        isSyncing = playlist.id in syncingPlaylists,
+                        ytmConnected = prefs.ytmConnected,
+                        seen = memory.seen,
+                        activeTrackId = activeTrackId,
+                        favoriteIds = favoriteIds,
+                        onBack = onBack,
+                        onPlayAll = { shuffle -> viewModel.playCollectionTracks(playlist.tracks, shuffle) },
+                        onPlayTrack = { track -> viewModel.playSingleTrackWithRadio(track, playlist.tracks) },
+                        onToggleFavorite = onToggleFavorite,
+                        onRemove = { viewModel.removeFromPlaylist(playlist, it) },
+                        onRename = { viewModel.renamePlaylist(playlist, it) },
+                        onSetLinked = { viewModel.setPlaylistLinked(playlist, it) },
+                        onSync = { viewModel.syncPlaylist(playlist) },
+                        onDelete = { alsoRemote -> viewModel.deletePlaylist(playlist, alsoRemote) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Says what has just happened, over everything else, and leaves on its own. */
+@Composable
+private fun NoticePill(text: String?, modifier: Modifier) {
+    val tokens = LocalUnheardTokens.current
+    AnimatedContent(
+        targetState = text,
+        transitionSpec = {
+            (fadeIn(UnheardMotion.fade()) + scaleIn(UnheardMotion.expand(tokens.style), initialScale = 0.8f) +
+                slideInVertically(UnheardMotion.expand(tokens.style, IntOffset.VisibilityThreshold)) { it / 2 }) togetherWith
+                (fadeOut(UnheardMotion.fade(160)) + scaleOut(UnheardMotion.fade(160), targetScale = 0.92f)) using null
+        },
+        contentAlignment = Alignment.Center,
+        modifier = modifier.padding(horizontal = 24.dp),
+        label = "notice"
+    ) { shown ->
+        if (shown != null) Text(
+            text = shown,
+            style = MaterialTheme.typography.labelLarge,
+            color = tokens.onPrimaryFill,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .background(tokens.primaryFill, RoundedCornerShape(if (tokens.isExpressive) 24.dp else 10.dp))
+                .padding(horizontal = 20.dp, vertical = 13.dp)
+        )
     }
 }
 
@@ -471,6 +720,8 @@ private fun SearchTabContent(
     onPlayTrack: (Track) -> Unit,
     onOpenCollection: (MediaCollectionItem) -> Unit,
     onToggleFavorite: (Track) -> Unit,
+    /** Songs the user has played or liked, newest first. Their artists fill the screen before a search. */
+    knownTracks: List<Track>,
 ) {
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
@@ -586,6 +837,8 @@ private fun SearchTabContent(
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 CircularProgressIndicator(color = tokens.primaryFill, strokeWidth = 2.dp)
             }
+        } else if (!searchState.hasSearchedOnce && knownTracks.isNotEmpty()) {
+            KnownArtists(knownTracks)
         } else if (!searchState.hasSearchedOnce) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -625,10 +878,10 @@ private fun SearchTabContent(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = searchState.collections,
-                                key = { "${it.browseId}_${it.title}" }
-                            ) { col ->
+                                key = { index, it -> "${it.browseId}_$index" }
+                            ) { _, col ->
                                 CollectionCardItem(
                                     item = col,
                                     onClick = { onOpenCollection(col) }
@@ -641,7 +894,7 @@ private fun SearchTabContent(
 
                 itemsIndexed(
                     items = searchState.tracks,
-                    key = { _, track -> track.videoId }
+                    key = { index, track -> "${track.videoId}_$index" }
                 ) { index, track ->
                     Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 2.dp)) {
                         TrackRowItem(
@@ -660,6 +913,57 @@ private fun SearchTabContent(
     }
 }
 
+/** The user's own artists, as a wall of faces to start from. */
+@Composable
+private fun KnownArtists(tracks: List<Track>) {
+    val tokens = LocalUnheardTokens.current
+    val actions = LocalAppActions.current
+    val artists = remember(tracks) {
+        tracks.filter { it.artist.isNotBlank() }.distinctBy { it.artistId ?: it.artist }.take(18)
+    }
+    val seen = rememberSaveable { mutableStateOf(false) }
+    val entrances = remember { if (seen.value) artists.mapTo(mutableSetOf<Any>()) { it.videoId } else mutableSetOf() }
+    LaunchedEffect(Unit) { seen.value = true }
+    val shape = if (tokens.isExpressive) CircleShape else RoundedCornerShape(tokens.thumbRadius)
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(104.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp + LocalChromePadding.current),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item(key = "title", span = { GridItemSpan(maxLineSpan) }) {
+            ThemedSectionBadge(tr("Tus artistas", "Your artists", "Seus artistas", "Artis kamu", "Ваши исполнители"))
+        }
+        gridItemsIndexed(artists, key = { _, track -> track.videoId }) { index, track ->
+            val interaction = remember { MutableInteractionSource() }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .focusIn(track.videoId, entrances, order = index.coerceAtMost(8))
+                    .themedInteractivePress(tokens.style, interaction)
+                    .clickable(interaction, indication = null, role = Role.Button) { actions.openArtist(track) }
+            ) {
+                SizedArtworkImage(
+                    url = track.bestThumbnailUrl(highRes = true),
+                    targetSize = 120.dp,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(tokens.secondaryFill).glassEdge(shape)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 // ============================================================================
 // 3. LIBRARY TAB (Local Favorites + Google YouTube Music Playlists & Liked)
 // ============================================================================
@@ -672,6 +976,9 @@ private fun LibraryTabContent(
     favoriteTracks: List<Track>,
     favoriteIds: Set<String>,
     activeTrackId: String?,
+    playlists: List<UserPlaylist>,
+    onOpenPlaylist: (UserPlaylist) -> Unit,
+    onCreatePlaylist: () -> Unit,
     onOpenSettings: () -> Unit,
     onPlayAllFavorites: (Boolean) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -710,6 +1017,11 @@ private fun LibraryTabContent(
                 SettingsCornerButton(onClick = onOpenSettings)
             }
             Spacer(Modifier.height(14.dp))
+        }
+
+        item(key = "playlists") {
+            PlaylistShelf(playlists = playlists, onOpen = onOpenPlaylist, onCreate = onCreatePlaylist)
+            Spacer(Modifier.height(26.dp))
         }
 
         item {
@@ -809,9 +1121,11 @@ private fun LibraryTabContent(
                 }
             }
         } else {
-            val validLibSections = libraryState.ytmSections.filter {
-                it.tracks.isNotEmpty() || it.collections.isNotEmpty()
-            }
+            // Linked playlists are already listed above.
+            val linkedIds = playlists.filter { it.linked }.mapNotNullTo(HashSet()) { list -> list.ytmId?.let { "VL$it" } }
+            val validLibSections = libraryState.ytmSections
+                .map { sec -> sec.copy(collections = sec.collections.filter { it.browseId !in linkedIds }) }
+                .filter { it.tracks.isNotEmpty() || it.collections.isNotEmpty() }
             itemsIndexed(
                 items = validLibSections,
                 key = { idx, sec -> "ytm_lib_${sec.title}_$idx" }
@@ -904,10 +1218,24 @@ private fun ThemedBottomNavBar(
                 contentAlignment = Alignment.TopCenter,
                 modifier = Modifier
                     .fillMaxWidth(1f / labels.size)
-                    .graphicsLayer { translationX = position.value * size.width }
+                    .graphicsLayer {
+                        translationX = position.value * size.width
+                        if (tokens.isGlass) {
+                            // A drop on the move: stretched half way between two tabs, whole again on arrival.
+                            val stretch = (position.value - position.value.roundToInt()).absoluteValue * 2f
+                            scaleX = 1f + 0.26f * stretch
+                            scaleY = 1f - 0.16f * stretch
+                        }
+                    }
             ) {
                 Box(
-                    modifier = if (tokens.isExpressive) {
+                    modifier = if (tokens.isGlass) {
+                        Modifier
+                            .padding(vertical = 6.dp)
+                            .fillMaxSize()
+                            .background(Color.White.copy(alpha = 0.16f), CircleShape)
+                            .glassEdge(CircleShape)
+                    } else if (tokens.isExpressive) {
                         Modifier
                             .padding(top = if (showLabels) 8.dp else 16.dp)
                             .width(64.dp)

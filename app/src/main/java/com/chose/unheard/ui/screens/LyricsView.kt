@@ -177,7 +177,15 @@ fun LyricsView(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .drawBehind { if (ui.lyricsBackdrop > 0f) drawRect(Color.Black, alpha = ui.lyricsBackdrop) }
+            .drawBehind {
+                // Without edges, or it would show as a box under the player's header.
+                if (ui.lyricsBackdrop > 0f) {
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Transparent, 0.14f to Color.Black, 0.90f to Color.Black, 1f to Color.Transparent),
+                        alpha = ui.lyricsBackdrop
+                    )
+                }
+            }
     ) {
         val doc = lyricsState.document
         when {

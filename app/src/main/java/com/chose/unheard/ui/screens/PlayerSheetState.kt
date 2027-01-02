@@ -1,7 +1,6 @@
 package com.chose.unheard.ui.screens
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -29,6 +28,7 @@ import com.chose.unheard.ui.theme.UnheardMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 internal val MiniPlayerHeight: Dp = 64.dp
 internal val MiniThumbSize: Dp = 44.dp
@@ -73,13 +73,17 @@ internal class PlayerSheetState(
     val progress: () -> Float = { anim.value.coerceIn(0f, 1f) }
 
     val isVisible by derivedStateOf { anim.value > 0.001f }
+
+    /** Under the finger or still settling. Anything that runs on its own waits until this is over. */
+    val isMoving: Boolean get() = isDragging || anim.isRunning
+
     val isFullyOpen by derivedStateOf { anim.value >= 0.999f && !isDragging }
 
     /** True while the big cover is standing in for the mini player's thumbnail. */
     fun coverIsShared(): Boolean = isVisible && coverPaneActive && !coverSlot.isEmpty
 
-    fun expand() = settle(true, UnheardMotion.expand(style), 0f)
-    fun collapse() = settle(false, UnheardMotion.expand(style), 0f)
+    fun expand() = settle(true, 0f)
+    fun collapse() = settle(false, 0f)
 
     fun hideImmediately() {
         updateExpanded(false)
@@ -101,14 +105,19 @@ internal class PlayerSheetState(
                 isExpanded -> anim.value > 0.74f
                 else -> anim.value > 0.22f
             }
-            settle(open, UnheardMotion.sheetFling(style), (upward / travelPx).coerceIn(-8f, 8f))
+            settle(open, (upward / travelPx).coerceIn(-8f, 8f))
         }
     }
 
-    private fun settle(open: Boolean, spec: AnimationSpec<Float>, velocity: Float) {
+    private fun settle(open: Boolean, velocity: Float) {
         updateExpanded(open)
         isDragging = false
-        scope.launch { anim.animateTo(if (open) 1f else 0f, spec, velocity) }
+        scope.launch {
+            // A critically damped spring only crosses its target when it starts faster than this.
+            val fastest = sqrt(UnheardMotion.sheetCloseStiffness) * anim.value
+            val start = if (open) velocity else velocity.coerceAtLeast(-fastest)
+            anim.animateTo(if (open) 1f else 0f, UnheardMotion.sheet(style, open), start)
+        }
     }
 
     private fun updateExpanded(value: Boolean) {

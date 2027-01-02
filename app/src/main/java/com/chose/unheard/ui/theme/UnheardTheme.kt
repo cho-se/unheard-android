@@ -86,8 +86,11 @@ data class UnheardDesignTokens(
     val bodyFont: FontFamily,
     val monoFont: FontFamily,
 ) {
-    /** Liquid Glass shares the shapes and the choreography of Expresivo and only changes the material. */
+    /** Round shapes and springs, which Expresivo and Liquid Glass have in common. */
     val isExpressive: Boolean get() = style != AppThemeStyle.SIMPLE
+
+    /** Solid tonal blocks that change shape under the finger. Only Expresivo is made of them. */
+    val isMaterial: Boolean get() = style == AppThemeStyle.EXPRESIVO
     val isGlass: Boolean get() = style == AppThemeStyle.LIQUID_GLASS
 }
 
@@ -295,20 +298,20 @@ fun UnheardTheme(
 
     // Expresivo leans on size and weight contrast, Simple on tighter and quieter steps.
     val expressive = tokens.isExpressive
-    val titleWeight = if (expressive) FontWeight.Bold else FontWeight.SemiBold
+    val titleWeight = if (tokens.isMaterial) FontWeight.Bold else FontWeight.SemiBold
     val typography = Typography(
         displayMedium = TextStyle(
             fontFamily = tokens.headingFont,
             fontWeight = titleWeight,
-            fontSize = if (expressive) 46.sp else 38.sp,
-            lineHeight = if (expressive) 50.sp else 43.sp,
+            fontSize = if (tokens.isMaterial) 46.sp else if (expressive) 42.sp else 38.sp,
+            lineHeight = if (tokens.isMaterial) 50.sp else if (expressive) 46.sp else 43.sp,
             letterSpacing = (-1.2).sp,
         ),
         headlineMedium = TextStyle(
             fontFamily = tokens.headingFont,
             fontWeight = titleWeight,
-            fontSize = if (expressive) 32.sp else 26.sp,
-            lineHeight = if (expressive) 37.sp else 31.sp,
+            fontSize = if (tokens.isMaterial) 32.sp else if (expressive) 29.sp else 26.sp,
+            lineHeight = if (tokens.isMaterial) 37.sp else if (expressive) 34.sp else 31.sp,
             letterSpacing = (-0.7).sp,
         ),
         titleLarge = TextStyle(

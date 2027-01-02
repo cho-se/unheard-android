@@ -6,22 +6,27 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
+import com.chose.unheard.core.ArtistPage
 import com.chose.unheard.core.BrowseDetails
 import com.chose.unheard.core.CoreException
 import com.chose.unheard.core.HomeSection
 import com.chose.unheard.core.LyricDocument
 import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.MediaCollectionItem
+import com.chose.unheard.core.MediaItemKind
 import com.chose.unheard.core.RegisterResponse
 import com.chose.unheard.core.SearchFilter
 import com.chose.unheard.core.Track
 import com.chose.unheard.core.UnheardProfile
 import com.chose.unheard.core.clearLyricsCache
 import com.chose.unheard.core.fetchLyricsBundle
+import com.chose.unheard.core.getArtistPage
+import com.chose.unheard.core.getArtistShelf
 import com.chose.unheard.core.getBrowseDetails
 import com.chose.unheard.core.getBrowseShelves
 import com.chose.unheard.core.getHomeFeed
 import com.chose.unheard.core.getHomeFeedPage
+import com.chose.unheard.core.getPlaylistTracks
 import com.chose.unheard.core.getSearchSuggestions
 import com.chose.unheard.core.getUpNext
 import com.chose.unheard.core.getUserLibrary
@@ -33,9 +38,11 @@ import com.chose.unheard.core.verifyUnheardToken
 import com.chose.unheard.data.AppLanguage
 import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.LocalMusicStore
+import com.chose.unheard.data.PlaylistRepository
 import com.chose.unheard.data.PreferencesRepository
 import com.chose.unheard.data.SecureVault
 import com.chose.unheard.data.UiSettings
+import com.chose.unheard.data.UserPlaylist
 import com.chose.unheard.data.UserPreferencesState
 import com.chose.unheard.data.YoutubeCookieBridge
 import com.chose.unheard.i18n.translate
@@ -88,11 +95,42 @@ data class LibraryUiState(
     val ytmSections: List<HomeSection> = emptyList(),
 )
 
+/** A screen on top of the tabs. Pages stack, so an album opened from an artist leads back to the artist. */
 @Immutable
-data class BrowseUiState(
-    val isLoading: Boolean = false,
-    val details: BrowseDetails? = null,
-)
+data class PageEntry(val id: Int, val content: PageContent)
+
+sealed interface PageContent {
+    @Immutable
+    data class Collection(
+        val item: MediaCollectionItem,
+        val details: BrowseDetails? = null,
+        val failed: Boolean = false,
+    ) : PageContent
+
+    /** [name] and [thumbUrl] are what the previous screen knew, shown until [page] arrives. */
+    @Immutable
+    data class Artist(
+        val name: String,
+        val browseId: String?,
+        val thumbUrl: String?,
+        val page: ArtistPage? = null,
+        val failed: Boolean = false,
+    ) : PageContent
+
+    /** Everything behind one shelf of an artist. */
+    @Immutable
+    data class Shelf(
+        val title: String,
+        val browseId: String,
+        val params: String?,
+        val items: List<MediaCollectionItem>? = null,
+        val tracks: List<Track> = emptyList(),
+        val failed: Boolean = false,
+    ) : PageContent
+
+    @Immutable
+    data class Playlist(val playlistId: String) : PageContent
+}
 
 @Immutable
 data class LyricsUiState(
@@ -130,8 +168,19 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     private val _libraryState = MutableStateFlow(LibraryUiState())
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
 
-    private val _browseState = MutableStateFlow(BrowseUiState())
-    val browseState: StateFlow<BrowseUiState> = _browseState.asStateFlow()
+    private val _pages = MutableStateFlow<List<PageEntry>>(emptyList())
+    val pages: StateFlow<List<PageEntry>> = _pages.asStateFlow()
+    // Seeded by the clock: saved scroll positions are keyed by it and must not match after a restart.
+    private var nextPageId = (System.currentTimeMillis() / 1000L % 1_000_000_000L).toInt()
+
+    private val playlistRepo = PlaylistRepository(appCtx) { YoutubeCookieBridge.getEffectiveCookies(vault) }
+    val playlists: StateFlow<List<UserPlaylist>> = playlistRepo.playlists
+    val syncingPlaylists: StateFlow<Set<String>> = playlistRepo.syncing
+
+    private var noticeJob: Job? = null
+    private val _notice = MutableStateFlow<String?>(null)
+    /** Short confirmation shown over the navigation bar for a moment. */
+    val notice: StateFlow<String?> = _notice.asStateFlow()
 
     private val _lyricsState = MutableStateFlow(LyricsUiState())
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
@@ -156,6 +205,10 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        viewModelScope.launch {
+            playlistRepo.load()
+            playlists.value.filter { it.isPending }.forEach { playlistRepo.sync(it.id) }
+        }
         // Automatically record played tracks & load synced lyrics whenever active song changes
         viewModelScope.launch {
             playbackState
@@ -453,7 +506,7 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
                 }
                 .onFailure {
                     _searchState.update {
-                        it.copy(isSearching = false, hasSearchedOnce = true)
+                        it.copy(isSearching = false, hasSearchedOnce = true, tracks = emptyList(), collections = emptyList())
                     }
                 }
         }
@@ -483,24 +536,224 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openBrowseCollection(item: MediaCollectionItem) {
-        val targetId = item.browseId.ifBlank { item.playlistId.orEmpty() }
-        if (targetId.isBlank()) return
+    private fun push(content: PageContent): Int {
+        val id = nextPageId++
+        _pages.update { it + PageEntry(id, content) }
+        loadPage(id)
+        return id
+    }
+
+    /** Also the retry action of a page that failed. */
+    fun loadPage(id: Int) {
+        val content = _pages.value.firstOrNull { it.id == id }?.content ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            _browseState.value = BrowseUiState(isLoading = true, details = null)
             val cookie = YoutubeCookieBridge.getEffectiveCookies(vault)
-            runCatching { getBrowseDetails(targetId, cookie) }
-                .onSuccess { det ->
-                    _browseState.value = BrowseUiState(isLoading = false, details = det)
+            val lang = uiPrefs.value.language.code
+            val loading = when (content) {
+                is PageContent.Collection -> content.copy(failed = false)
+                is PageContent.Artist -> content.copy(failed = false)
+                is PageContent.Shelf -> content.copy(failed = false)
+                is PageContent.Playlist -> content
+            }
+            replacePage(id, loading)
+            val loaded = when (content) {
+                is PageContent.Collection -> {
+                    val target = content.item.browseId.ifBlank { content.item.playlistId.orEmpty() }
+                    val details = runCatching { getBrowseDetails(target, cookie) }.getOrNull()
+                    content.copy(details = details, failed = details == null)
                 }
-                .onFailure {
-                    _browseState.value = BrowseUiState(isLoading = false, details = null)
+
+                is PageContent.Artist -> {
+                    val browseId = content.browseId ?: runCatching {
+                        // Radio songs come without a link to the artist, so look the name up.
+                        searchMusic(content.name, SearchFilter.ARTISTS, cookie).collections.firstOrNull()?.browseId
+                    }.getOrNull()
+                    val page = browseId?.let { runCatching { getArtistPage(it, cookie, lang) }.getOrNull() }
+                    content.copy(browseId = browseId, page = page, failed = page == null)
                 }
+
+                is PageContent.Shelf -> {
+                    val feed = runCatching { getArtistShelf(content.browseId, content.params, cookie, lang) }.getOrNull()
+                    content.copy(
+                        items = feed?.sections?.flatMap { it.collections }?.distinctBy { it.browseId },
+                        tracks = feed?.sections?.flatMap { it.tracks }?.distinctBy { it.videoId }.orEmpty(),
+                        failed = feed == null
+                    )
+                }
+
+                is PageContent.Playlist -> {
+                    playlistRepo.sync(content.playlistId)
+                    return@launch
+                }
+            }
+            replacePage(id, loaded)
         }
     }
 
-    fun closeBrowseCollection() {
-        _browseState.value = BrowseUiState()
+    private fun replacePage(id: Int, content: PageContent) =
+        _pages.update { list -> list.map { if (it.id == id) it.copy(content = content) else it } }
+
+    fun openCollection(item: MediaCollectionItem) {
+        if (item.browseId.isBlank() && item.playlistId.isNullOrBlank()) return
+        if (item.kind == MediaItemKind.ARTIST) {
+            openArtist(item.title, item.browseId, item.thumbnails.maxByOrNull { it.width }?.url)
+        } else {
+            push(PageContent.Collection(item))
+        }
+    }
+
+    fun openArtist(name: String, browseId: String?, thumbUrl: String?) {
+        val top = _pages.value.lastOrNull()?.content
+        if (top is PageContent.Artist && top.name == name) return
+        push(PageContent.Artist(name, browseId?.takeIf { it.isNotBlank() }, thumbUrl))
+    }
+
+    fun openAlbum(title: String, browseId: String) = openCollection(
+        MediaCollectionItem(browseId, null, MediaItemKind.ALBUM, title, "", emptyList())
+    )
+
+    /** A playlist opens as a list of songs, anything else as a grid. */
+    fun openShelf(title: String, browseId: String, params: String?) {
+        if (browseId.startsWith("VL")) {
+            openCollection(MediaCollectionItem(browseId, null, MediaItemKind.PLAYLIST, title, "", emptyList()))
+        } else {
+            push(PageContent.Shelf(title, browseId, params))
+        }
+    }
+
+    fun openPlaylist(id: String) {
+        push(PageContent.Playlist(id))
+    }
+
+    fun closePage() = _pages.update { it.dropLast(1) }
+
+    fun closeAllPages() {
+        _pages.value = emptyList()
+    }
+
+    // ========================================================================
+    // Playlists
+    // ========================================================================
+
+    private fun say(es: String, en: String, pt: String, id: String, ru: String) {
+        noticeJob?.cancel()
+        _notice.value = translate(uiPrefs.value.language, es, en, pt, id, ru)
+        noticeJob = viewModelScope.launch {
+            delay(2_600L)
+            _notice.value = null
+        }
+    }
+
+    private suspend fun syncOrSay(playlistId: String) {
+        if (playlistRepo.sync(playlistId)) return
+        say(
+            "Guardado aquí. YouTube Music se actualizará cuando haya conexión",
+            "Saved here. YouTube Music will update when there is a connection",
+            "Salvo aqui. O YouTube Music será atualizado quando houver conexão",
+            "Tersimpan di sini. YouTube Music diperbarui saat ada koneksi",
+            "Сохранено здесь. YouTube Music обновится при подключении"
+        )
+    }
+
+    fun createPlaylist(name: String, linked: Boolean, first: Track? = null, open: Boolean = false) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val playlist = playlistRepo.create(name, linked, listOfNotNull(first))
+            if (open) push(PageContent.Playlist(playlist.id))
+            say(
+                "Lista \"${playlist.name}\" creada", "Playlist \"${playlist.name}\" created",
+                "Playlist \"${playlist.name}\" criada", "Playlist \"${playlist.name}\" dibuat",
+                "Плейлист «${playlist.name}» создан"
+            )
+            // An open page syncs on its own.
+            if (linked && !open) syncOrSay(playlist.id)
+        }
+    }
+
+    fun addToPlaylist(playlist: UserPlaylist, track: Track) {
+        viewModelScope.launch {
+            if (playlistRepo.add(playlist.id, track)) {
+                say(
+                    "Añadida a ${playlist.name}", "Added to ${playlist.name}", "Adicionada a ${playlist.name}",
+                    "Ditambahkan ke ${playlist.name}", "Добавлено в ${playlist.name}"
+                )
+                if (playlist.linked) syncOrSay(playlist.id)
+            } else {
+                say(
+                    "Ya estaba en ${playlist.name}", "Already in ${playlist.name}", "Já estava em ${playlist.name}",
+                    "Sudah ada di ${playlist.name}", "Уже есть в ${playlist.name}"
+                )
+            }
+        }
+    }
+
+    fun removeFromPlaylist(playlist: UserPlaylist, track: Track) {
+        viewModelScope.launch {
+            playlistRepo.remove(playlist.id, track.videoId)
+            if (playlist.linked) syncOrSay(playlist.id)
+        }
+    }
+
+    fun renamePlaylist(playlist: UserPlaylist, name: String) {
+        viewModelScope.launch {
+            playlistRepo.rename(playlist.id, name)
+            if (playlist.linked) syncOrSay(playlist.id)
+        }
+    }
+
+    fun setPlaylistLinked(playlist: UserPlaylist, linked: Boolean) {
+        viewModelScope.launch {
+            playlistRepo.setLinked(playlist.id, linked)
+            if (linked) syncOrSay(playlist.id)
+        }
+    }
+
+    fun syncPlaylist(playlist: UserPlaylist) {
+        viewModelScope.launch { syncOrSay(playlist.id) }
+    }
+
+    fun deletePlaylist(playlist: UserPlaylist, alsoRemote: Boolean) {
+        _pages.update { list -> list.filterNot { (it.content as? PageContent.Playlist)?.playlistId == playlist.id } }
+        viewModelScope.launch {
+            if (!playlistRepo.delete(playlist.id, alsoRemote)) {
+                say(
+                    "Borrada aquí, pero no se pudo borrar en YouTube Music",
+                    "Deleted here, but YouTube Music could not delete it",
+                    "Apagada aqui, mas não foi possível apagar no YouTube Music",
+                    "Dihapus di sini, tetapi gagal dihapus di YouTube Music",
+                    "Удалено здесь, но не удалось удалить в YouTube Music"
+                )
+            }
+        }
+    }
+
+    /** Copies someone else's playlist or an album into a local one, with all of its pages. */
+    fun saveCopy(details: BrowseDetails) {
+        viewModelScope.launch {
+            val all = withContext(Dispatchers.IO) {
+                if (!details.browseId.startsWith("VL")) return@withContext null
+                runCatching { getPlaylistTracks(details.browseId, YoutubeCookieBridge.getEffectiveCookies(vault)) }
+                    .getOrNull()
+            }
+            val tracks = all?.takeIf { it.size >= details.tracks.size } ?: details.tracks
+            playlistRepo.create(details.title, linked = false, tracks = tracks)
+            say(
+                "Guardada en tu biblioteca", "Saved to your library", "Salva na sua biblioteca",
+                "Disimpan ke koleksimu", "Сохранено в медиатеке"
+            )
+        }
+    }
+
+    /** Plays the artist's whole song list, or the few songs on the page when it cannot be read. */
+    fun playArtist(page: ArtistPage, shuffle: Boolean) {
+        viewModelScope.launch {
+            val all = withContext(Dispatchers.IO) {
+                page.topSongsBrowseId?.let { id ->
+                    runCatching { getBrowseDetails(id, YoutubeCookieBridge.getEffectiveCookies(vault)).tracks }.getOrNull()
+                }
+            }
+            playCollectionTracks(all?.takeIf { it.isNotEmpty() } ?: page.topSongs, shuffle)
+        }
     }
 
     // ========================================================================
@@ -532,6 +785,14 @@ class UnheardViewModel(application: Application) : AndroidViewModel(application)
         val startIdx = if (shuffle) tracks.indices.random() else 0
         localStore.recordPlayed(tracks[startIdx])
         playerController.playTracks(tracks, startIndex = startIdx, shuffle = shuffle)
+    }
+
+    fun playNext(track: Track) {
+        if (playerController.playNext(track)) {
+            say("Sonará a continuación", "Playing next", "Tocará a seguir", "Diputar berikutnya", "Прозвучит следующей")
+        } else {
+            say("Añadida a la cola", "Added to the queue", "Adicionada à fila", "Ditambahkan ke antrean", "Добавлено в очередь")
+        }
     }
 
     fun toggleFavorite(track: Track) {

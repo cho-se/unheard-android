@@ -7,13 +7,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +23,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +39,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -54,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,13 +64,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
-import com.chose.unheard.core.BrowseDetails
 import com.chose.unheard.core.MediaCollectionItem
 import com.chose.unheard.core.MediaItemKind
 import com.chose.unheard.core.Track
 import com.chose.unheard.data.HomeDensity
 import com.chose.unheard.data.bestThumbnailUrl
-import com.chose.unheard.i18n.LocalStrings
+import com.chose.unheard.i18n.tr
 import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardDesignTokens
@@ -264,7 +264,7 @@ fun MorphingPlayButton(
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val squareness = animateFloatAsState(
-        targetValue = if (isPlaying && tokens.isExpressive) 1f else 0f,
+        targetValue = if (isPlaying && tokens.isMaterial) 1f else 0f,
         animationSpec = UnheardMotion.expand(tokens.style),
         label = "play_container"
     )
@@ -302,7 +302,7 @@ fun MorphingPlayButton(
 }
 
 private fun rowShape(tokens: UnheardDesignTokens, scale: Float, index: Int, count: Int): Shape {
-    if (!tokens.isExpressive) return RoundedCornerShape(10.dp * scale)
+    if (!tokens.isMaterial) return RoundedCornerShape((if (tokens.isGlass) 20.dp else 10.dp) * scale)
     val top = (if (index == 0) 24.dp else 6.dp) * scale
     val bottom = (if (index == count - 1) 24.dp else 6.dp) * scale
     return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
@@ -310,8 +310,10 @@ private fun rowShape(tokens: UnheardDesignTokens, scale: Float, index: Int, coun
 
 /**
  * Track row. [index] and [count] place it inside its group: Expresivo joins consecutive rows into one
- * tonal container with large outer corners and small inner ones; Simple leaves them on pure black.
+ * tonal container with large outer corners and small inner ones; Simple leaves them on pure black and
+ * Liquid Glass parts them with a thread of light. A long press opens the song's menu in all of them.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRowItem(
     track: Track,
@@ -323,6 +325,8 @@ fun TrackRowItem(
     index: Int = 0,
     count: Int = 1,
     showDuration: Boolean = true,
+    /** Takes the place of the heart, in lists the song can be taken out of. */
+    onRemove: (() -> Unit)? = null,
 ) {
     val tokens = LocalUnheardTokens.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -337,9 +341,10 @@ fun TrackRowItem(
     }
     val fill = when {
         isActiveTrack -> tokens.cardSelectedSurface
-        tokens.isExpressive -> tokens.cardSurface
+        tokens.isMaterial -> tokens.cardSurface
         else -> Color.Transparent
     }
+    val openMenu = rememberMenuOpener(track)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -347,10 +352,23 @@ fun TrackRowItem(
             .fillMaxWidth()
             .themedInteractivePress(tokens.style, interactionSource)
             .background(fill, shape)
-            .clickable(
+            .then(
+                when {
+                    !tokens.isGlass -> Modifier
+                    isActiveTrack -> Modifier.border(0.75.dp, tokens.borderSubtle, shape)
+                    index == count - 1 -> Modifier
+                    else -> Modifier.drawBehind {
+                        val x = 70.dp.toPx()
+                        drawRect(tokens.borderSubtle, Offset(x, size.height), Size(size.width - x - 8.dp.toPx(), 0.75.dp.toPx()), alpha = 0.55f)
+                    }
+                }
+            )
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
+                onLongClickLabel = moreOptionsLabel(),
+                onLongClick = openMenu,
                 onClick = onPlayClick
             )
             .padding(start = 8.dp, top = rowPadding, bottom = rowPadding, end = 4.dp)
@@ -403,11 +421,79 @@ fun TrackRowItem(
             )
         }
 
-        FavoriteButton(isFavorite = isFavorite, onToggle = onToggleFavorite)
+        if (onRemove == null) {
+            FavoriteButton(isFavorite = isFavorite, onToggle = onToggleFavorite)
+        } else {
+            val label = tr("Quitar de la lista", "Remove from playlist", "Remover da playlist", "Hapus dari playlist", "Убрать из плейлиста")
+            IconTapTarget(onClick = onRemove, size = 44.dp, modifier = Modifier.semantics { contentDescription = label }) {
+                Box(Modifier.graphicsLayer { rotationZ = 45f }) { PlusGlyph(tokens.textMuted, 20.dp) }
+            }
+        }
     }
 }
 
+@Composable
+fun moreOptionsLabel(): String = tr("Más opciones", "More options", "Mais opções", "Opsi lain", "Ещё")
+
+@Composable
+private fun rememberMenuOpener(track: Track): () -> Unit {
+    val actions = LocalAppActions.current
+    val haptics = LocalHapticFeedback.current
+    return remember(track, actions, haptics) {
+        {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            actions.openMenu(track)
+        }
+    }
+}
+
+/** Shadow at the foot of a picture with the caption lying on it: how Liquid Glass labels its covers. */
+@Composable
+private fun BoxScope.PictureCaption(title: String, subtitle: String, color: Color, endSpace: Dp = 12.dp) {
+    val tokens = LocalUnheardTokens.current
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+            .padding(start = 12.dp, end = endSpace, top = 34.dp, bottom = 11.dp)
+    ) {
+        Text(
+            text = title,
+            color = color,
+            fontFamily = tokens.headingFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) Text(
+            text = subtitle,
+            color = Color.White.copy(alpha = 0.78f),
+            fontFamily = tokens.bodyFont,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Bright edge of a pane of glass, drawn over its content. */
+@Composable
+fun Modifier.glassEdge(shape: Shape): Modifier {
+    val tokens = LocalUnheardTokens.current
+    if (!tokens.isGlass) return this
+    return border(
+        1.dp,
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.08f))),
+        shape
+    )
+}
+
 /** Large cover for the recently played shelf, with the live equalizer while it is the current track. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecentTrackCard(
     track: Track,
@@ -428,18 +514,22 @@ fun RecentTrackCard(
         modifier = modifier
             .width(side)
             .themedInteractivePress(tokens.style, interactionSource)
-            .clickable(
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
+                onLongClickLabel = moreOptionsLabel(),
+                onLongClick = rememberMenuOpener(track),
                 onClick = onPlayClick
             )
     ) {
+        val coverShape = RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 26.dp else 8.dp))
         Box(
             modifier = Modifier
                 .size(side)
-                .clip(RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 26.dp else 8.dp)))
+                .clip(coverShape)
                 .background(tokens.secondaryFill)
+                .glassEdge(coverShape)
         ) {
             SizedArtworkImage(
                 url = artUrl,
@@ -457,15 +547,21 @@ fun RecentTrackCard(
                     EqualizerGlyph(color = tokens.primaryFill, size = 34.dp)
                 }
             }
+            if (tokens.isGlass) {
+                PictureCaption(
+                    track.title, track.artist, if (isActiveTrack) tokens.primaryFill else Color.White, endSpace = 50.dp
+                )
+            }
             FavoriteButton(
                 isFavorite = isFavorite,
                 onToggle = onToggleFavorite,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(4.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    .background(Color.Black.copy(alpha = if (tokens.isGlass) 0.22f else 0.5f), CircleShape)
             )
         }
+        if (tokens.isGlass) return@Column
         Spacer(Modifier.height(9.dp))
         Text(
             text = track.title,
@@ -496,6 +592,8 @@ fun CollectionCardItem(
     item: MediaCollectionItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** For grids. Shelves use the size the user chose. */
+    width: Dp? = null,
 ) {
     val tokens = LocalUnheardTokens.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -512,10 +610,38 @@ fun CollectionCardItem(
             ?: item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()
     }
 
-    val cardWidth = (if (tokens.isExpressive) 156.dp else 142.dp) * LocalUiSettings.current.cardScale
+    val cardWidth = width ?: (if (tokens.isExpressive) 156.dp else 142.dp) * LocalUiSettings.current.cardScale
     // Follows the text size, or a large one would be cut.
     val captionHeight = with(LocalDensity.current) { 38.sp.toDp() } + 2.dp
     val align = if (isArtist) TextAlign.Center else TextAlign.Start
+
+    if (tokens.isGlass && !isArtist) {
+        // Tall panes with the words inside, instead of a picture with a caption under it.
+        Box(
+            modifier = modifier
+                .width(cardWidth)
+                .height(cardWidth * 1.24f)
+                .themedInteractivePress(tokens.style, interactionSource)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick
+                )
+                .clip(artShape)
+                .background(tokens.secondaryFill)
+                .glassEdge(artShape)
+        ) {
+            SizedArtworkImage(
+                url = thumbUrl,
+                targetSize = cardWidth * 1.24f,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize()
+            )
+            PictureCaption(item.title, item.subtitle, Color.White)
+        }
+        return
+    }
 
     Column(
         modifier = modifier
@@ -536,6 +662,7 @@ fun CollectionCardItem(
                 .size(cardWidth)
                 .clip(artShape)
                 .background(tokens.secondaryFill)
+                .glassEdge(artShape)
         )
 
         Spacer(Modifier.height(9.dp))
@@ -666,129 +793,6 @@ fun PlaybackErrorBanner(
         }
         IconTapTarget(onClick = onDismiss, size = 44.dp) {
             Text(text = "✕", color = Color(0xFFFFB4AB), fontSize = 14.sp)
-        }
-    }
-}
-
-@Composable
-fun BrowseDetailsContent(
-    isLoading: Boolean,
-    details: BrowseDetails?,
-    activeTrackId: String?,
-    favoriteIds: Set<String>,
-    onBack: () -> Unit,
-    onPlayAll: (List<Track>, Boolean) -> Unit,
-    onPlayTrack: (Track, List<Track>) -> Unit,
-    onToggleFavorite: (Track) -> Unit,
-    bottomContentPadding: Dp,
-) {
-    val tokens = LocalUnheardTokens.current
-    val strings = LocalStrings.current
-
-    if (isLoading) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
-            ThemedBackButton(onClick = onBack)
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                CircularProgressIndicator(color = tokens.primaryFill, strokeWidth = 2.2.dp)
-            }
-        }
-        return
-    }
-
-    val data = details ?: return
-    val coverUrl = data.thumbnails.maxByOrNull { it.width }?.url
-        ?: data.tracks.firstOrNull()?.bestThumbnailUrl(highRes = true).orEmpty()
-
-    LazyColumn(
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding + 16.dp
-        ),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        item {
-            ThemedBackButton(onClick = onBack)
-            Spacer(Modifier.height(18.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                SizedArtworkImage(
-                    url = coverUrl,
-                    targetSize = 132.dp,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(132.dp)
-                        .clip(RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 32.dp else 8.dp)))
-                        .background(tokens.secondaryFill)
-                )
-
-                Spacer(Modifier.width(18.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = data.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = tokens.textPrimary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (data.subtitle.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = data.subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            if (data.tracks.isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    ThemedPrimaryButton(
-                        text = strings.playAllBtn,
-                        onClick = { onPlayAll(data.tracks, false) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ThemedSecondaryButton(
-                        text = strings.shuffleBtn,
-                        onClick = { onPlayAll(data.tracks, true) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-        }
-
-        itemsIndexed(
-            items = data.tracks,
-            key = { index, track -> "${track.videoId}_$index" }
-        ) { index, track ->
-            TrackRowItem(
-                track = track,
-                isActiveTrack = track.videoId == activeTrackId,
-                isFavorite = track.videoId in favoriteIds,
-                onPlayClick = { onPlayTrack(track, data.tracks) },
-                onToggleFavorite = { onToggleFavorite(track) },
-                index = index,
-                count = data.tracks.size,
-            )
-            Spacer(Modifier.height(2.dp))
         }
     }
 }

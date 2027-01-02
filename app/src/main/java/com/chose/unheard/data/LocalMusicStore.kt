@@ -82,65 +82,50 @@ class LocalMusicStore(context: Context) {
         if (!file.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(file.readText())
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val vid = obj.optString("videoId")
-                    val title = obj.optString("title")
-                    if (vid.isBlank() || title.isBlank()) continue
-                    val thumbUrl = obj.optString("thumbUrl")
-                    val hiThumbUrl = obj.optString("hiThumbUrl").ifBlank { thumbUrl }
-                    val thumbs = buildList {
-                        if (thumbUrl.isNotBlank()) add(Thumbnail(thumbUrl, 180u, 180u))
-                        if (hiThumbUrl.isNotBlank() && hiThumbUrl != thumbUrl) {
-                            add(Thumbnail(hiThumbUrl, 544u, 544u))
-                        }
-                    }
-                    add(
-                        Track(
-                            videoId = vid,
-                            title = title,
-                            artist = obj.optString("artist", "YouTube Music"),
-                            artistId = obj.optString("artistId").takeIf { it.isNotBlank() },
-                            album = obj.optString("album").takeIf { it.isNotBlank() },
-                            albumId = obj.optString("albumId").takeIf { it.isNotBlank() },
-                            durationSeconds = obj.optInt("durationSeconds", 0).coerceAtLeast(0).toUInt(),
-                            durationText = obj.optString("durationText", ""),
-                            thumbnails = thumbs,
-                            isExplicit = obj.optBoolean("isExplicit", false)
-                        )
-                    )
-                }
-            }
+            (0 until arr.length()).mapNotNull { trackFromJson(arr.optJSONObject(it)) }
         }.getOrDefault(emptyList())
     }
 
     private fun writeTrackList(file: File, tracks: List<Track>) {
-        runCatching {
-            val arr = JSONArray()
-            for (t in tracks) {
-                val smallThumb = t.thumbnails.firstOrNull()?.url.orEmpty()
-                val bigThumb = t.thumbnails.lastOrNull()?.url.orEmpty()
-                arr.put(
-                    JSONObject().apply {
-                        put("videoId", t.videoId)
-                        put("title", t.title)
-                        put("artist", t.artist)
-                        put("artistId", t.artistId.orEmpty())
-                        put("album", t.album.orEmpty())
-                        put("albumId", t.albumId.orEmpty())
-                        put("durationSeconds", t.durationSeconds.toInt())
-                        put("durationText", t.durationText)
-                        put("thumbUrl", smallThumb)
-                        put("hiThumbUrl", bigThumb)
-                        put("isExplicit", t.isExplicit)
-                    }
-                )
-            }
-            file.writeText(arr.toString())
-        }
+        runCatching { file.writeText(JSONArray(tracks.map { it.toJson() }).toString()) }
     }
 }
+
+internal fun trackFromJson(obj: JSONObject?): Track? {
+    val vid = obj?.optString("videoId").orEmpty()
+    val title = obj?.optString("title").orEmpty()
+    if (obj == null || vid.isBlank() || title.isBlank()) return null
+    val thumbUrl = obj.optString("thumbUrl")
+    val hiThumbUrl = obj.optString("hiThumbUrl").ifBlank { thumbUrl }
+    return Track(
+        videoId = vid,
+        title = title,
+        artist = obj.optString("artist", "YouTube Music"),
+        artistId = obj.optString("artistId").takeIf { it.isNotBlank() },
+        album = obj.optString("album").takeIf { it.isNotBlank() },
+        albumId = obj.optString("albumId").takeIf { it.isNotBlank() },
+        durationSeconds = obj.optInt("durationSeconds", 0).coerceAtLeast(0).toUInt(),
+        durationText = obj.optString("durationText", ""),
+        thumbnails = buildList {
+            if (thumbUrl.isNotBlank()) add(Thumbnail(thumbUrl, 180u, 180u))
+            if (hiThumbUrl.isNotBlank() && hiThumbUrl != thumbUrl) add(Thumbnail(hiThumbUrl, 544u, 544u))
+        },
+        isExplicit = obj.optBoolean("isExplicit", false)
+    )
+}
+
+internal fun Track.toJson(): JSONObject = JSONObject()
+    .put("videoId", videoId)
+    .put("title", title)
+    .put("artist", artist)
+    .put("artistId", artistId.orEmpty())
+    .put("album", album.orEmpty())
+    .put("albumId", albumId.orEmpty())
+    .put("durationSeconds", durationSeconds.toInt())
+    .put("durationText", durationText)
+    .put("thumbUrl", thumbnails.firstOrNull()?.url.orEmpty())
+    .put("hiThumbUrl", thumbnails.lastOrNull()?.url.orEmpty())
+    .put("isExplicit", isExplicit)
 
 fun Track.bestThumbnailUrl(highRes: Boolean = false): String {
     if (thumbnails.isEmpty()) return "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"

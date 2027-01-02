@@ -215,7 +215,7 @@ private fun ThemedButtonBase(
             .themedSurface(
                 fill = fill,
                 // Expresivo squares off under the finger and springs back into a pill.
-                radius = if (pressed && enabled && tokens.isExpressive) minOf(16.dp, tokens.buttonRadius) else tokens.buttonRadius,
+                radius = if (pressed && enabled && tokens.isMaterial) minOf(16.dp, tokens.buttonRadius) else tokens.buttonRadius,
                 border = border,
                 borderWidth = 1.dp
             )
@@ -244,7 +244,7 @@ fun ThemedPrimaryButton(
         text = text,
         fill = if (enabled) tokens.primaryFill else tokens.disabledFill,
         textColor = if (enabled) tokens.onPrimaryFill else tokens.onDisabledFill,
-        border = Color.Transparent,
+        border = if (tokens.isGlass) Color.White.copy(alpha = 0.55f) else Color.Transparent,
         onClick = onClick,
         modifier = modifier,
         enabled = enabled
@@ -263,7 +263,7 @@ fun ThemedSecondaryButton(
         text = text,
         fill = if (tokens.isExpressive) tokens.secondaryFill else Color.Transparent,
         textColor = tokens.textPrimary,
-        border = if (tokens.isExpressive) Color.Transparent else tokens.borderSubtle,
+        border = if (tokens.isMaterial) Color.Transparent else tokens.borderSubtle,
         onClick = onClick,
         modifier = modifier,
         enabled = enabled
@@ -294,7 +294,7 @@ fun ThemedBackButton(
             .themedSurface(
                 fill = if (tokens.isExpressive) tokens.secondaryFill else Color.Transparent,
                 radius = if (tokens.isExpressive) 24.dp else tokens.buttonRadius,
-                border = if (tokens.isExpressive) Color.Transparent else tokens.borderSubtle,
+                border = if (tokens.isMaterial) Color.Transparent else tokens.borderSubtle,
                 borderWidth = 0.75.dp
             )
     ) {
@@ -330,7 +330,7 @@ fun ThemedActionPillButton(
     val pressed by interactionSource.collectIsPressedAsState()
     val contentColor = when {
         !enabled -> tokens.onDisabledFill
-        tokens.isExpressive -> tokens.onPrimaryFill
+        tokens.isMaterial -> tokens.onPrimaryFill
         else -> tokens.textPrimary
     }
 
@@ -349,12 +349,14 @@ fun ThemedActionPillButton(
             .themedSurface(
                 fill = when {
                     !tokens.isExpressive -> Color.Transparent
+                    tokens.isGlass -> tokens.secondaryFill
                     enabled -> tokens.primaryFill
                     else -> tokens.disabledFill
                 },
-                radius = if (tokens.isExpressive && pressed) 12.dp else if (tokens.isExpressive) 22.dp else 12.dp,
+                radius = if (tokens.isMaterial && pressed) 12.dp else if (tokens.isExpressive) 22.dp else 12.dp,
                 border = when {
-                    tokens.isExpressive -> Color.Transparent
+                    tokens.isMaterial -> Color.Transparent
+                    tokens.isGlass -> tokens.borderSubtle
                     enabled -> tokens.borderStrong
                     else -> tokens.borderSubtle
                 },
@@ -401,20 +403,29 @@ fun ThemedChip(
             )
             .themedSurface(
                 fill = when {
+                    selected && tokens.isGlass -> Color.White.copy(alpha = 0.30f)
                     selected -> tokens.primaryFill
                     tokens.isExpressive -> tokens.cardSurface
                     else -> Color.Transparent
                 },
                 // Selected chips tighten into a squircle in Expresivo, the M3 Expressive toggle cue.
-                radius = if (!tokens.isExpressive) 10.dp else if (selected) 12.dp else 20.dp,
-                border = if (selected || tokens.isExpressive) Color.Transparent else tokens.borderSubtle,
+                radius = if (!tokens.isExpressive) 10.dp else if (selected && tokens.isMaterial) 12.dp else 20.dp,
+                border = when {
+                    tokens.isGlass -> if (selected) Color.White.copy(alpha = 0.50f) else tokens.borderSubtle
+                    selected || tokens.isExpressive -> Color.Transparent
+                    else -> tokens.borderSubtle
+                },
                 borderWidth = 0.75.dp
             )
             .padding(horizontal = 16.dp)
     ) {
         Text(
             text = text,
-            color = if (selected) tokens.onPrimaryFill else tokens.textSecondary,
+            color = when {
+                !selected -> tokens.textSecondary
+                tokens.isGlass -> tokens.textPrimary
+                else -> tokens.onPrimaryFill
+            },
             fontFamily = tokens.headingFont,
             fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp,
@@ -446,7 +457,12 @@ fun SlidingSegmentedControl(
     Box(
         modifier = modifier
             .height(height)
-            .themedSurface(fill = container, radius = outer)
+            .themedSurface(
+                fill = container,
+                radius = outer,
+                border = if (tokens.isGlass) tokens.borderSubtle else Color.Transparent,
+                borderWidth = if (tokens.isGlass) 0.75.dp else 0.dp
+            )
             .padding(3.dp)
     ) {
         Box(
@@ -455,10 +471,13 @@ fun SlidingSegmentedControl(
                 .fillMaxHeight()
                 .graphicsLayer { translationX = position.value * size.width }
                 .drawBehind {
-                    drawRoundRect(
-                        color = indicator?.invoke() ?: tokens.primaryFill,
-                        cornerRadius = CornerRadius((outer - 3.dp).toPx())
-                    )
+                    val r = CornerRadius((outer - 3.dp).toPx())
+                    if (tokens.isGlass) {
+                        drawRoundRect(Color.White.copy(alpha = 0.28f), cornerRadius = r)
+                        drawRoundRect(glassRim(Color.White.copy(alpha = 0.40f), size.height), cornerRadius = r, style = Stroke(1.dp.toPx()))
+                    } else {
+                        drawRoundRect(color = indicator?.invoke() ?: tokens.primaryFill, cornerRadius = r)
+                    }
                 }
         )
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -478,7 +497,11 @@ fun SlidingSegmentedControl(
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) tokens.onPrimaryFill else tokens.textSecondary,
+                        color = when {
+                            !selected -> tokens.textSecondary
+                            tokens.isGlass -> tokens.textPrimary
+                            else -> tokens.onPrimaryFill
+                        },
                         fontFamily = tokens.headingFont,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = fontSize.sp,

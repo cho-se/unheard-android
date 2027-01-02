@@ -45,6 +45,8 @@ import com.chose.unheard.data.MotionLevel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
+private const val SHEET_THRESHOLD = 0.0004f
+
 /**
  * Single source of motion tokens for every theme.
  * - SIMPLE: fast editorial curve, never bounces.
@@ -53,6 +55,9 @@ import kotlinx.coroutines.flow.collectLatest
  */
 object UnheardMotion {
     val Editorial = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+    /** Leaves rest gently and lands gently. For changes that take over the whole screen. */
+    private val Emphasized = CubicBezierEasing(0.32f, 0f, 0.12f, 1f)
 
     /** Chosen in Settings. A change recomposes the whole app, so specs built later see the new value. */
     var level: MotionLevel = MotionLevel.FULL
@@ -85,10 +90,21 @@ object UnheardMotion {
     /** Colour and opacity never overshoot, in either theme. */
     fun <T> fade(durationMs: Int = 220): FiniteAnimationSpec<T> = tween(millis(durationMs), easing = Editorial)
 
-    /** Releasing a drag must keep the finger's velocity, which a tween would discard. */
-    fun sheetFling(style: AppThemeStyle): AnimationSpec<Float> = when (style) {
-        AppThemeStyle.EXPRESIVO, AppThemeStyle.LIQUID_GLASS -> expand(style)
-        AppThemeStyle.SIMPLE -> spring(dampingRatio = 1f, stiffness = 520f)
+    fun emphasized(durationMs: Int): FiniteAnimationSpec<Float> = tween(millis(durationMs), easing = Emphasized)
+
+    /** Stiffness of the closing player, also needed to work out how fast it may be thrown. */
+    val sheetCloseStiffness: Float get() = if (level == MotionLevel.FULL) 210f else 520f
+
+    /**
+     * Player sheet. Always a spring, so it takes over from the finger at its own speed. Only opening may
+     * overshoot: past the docked end there is nowhere to go, and a bounce would be cut off as a hard stop.
+     * The threshold is a fraction of a pixel, because the default one jumps the last 1% of the screen.
+     */
+    fun sheet(style: AppThemeStyle, open: Boolean): AnimationSpec<Float> = when {
+        level == MotionLevel.MINIMAL -> tween(90, easing = Editorial)
+        !open -> spring(1f, sheetCloseStiffness, SHEET_THRESHOLD)
+        style == AppThemeStyle.SIMPLE -> spring(1f, if (level == MotionLevel.FULL) 300f else 620f, SHEET_THRESHOLD)
+        else -> spring(0.84f, if (level == MotionLevel.FULL) 280f else 620f, SHEET_THRESHOLD)
     }
 
     fun pressedScale(style: AppThemeStyle): Float = when (style) {

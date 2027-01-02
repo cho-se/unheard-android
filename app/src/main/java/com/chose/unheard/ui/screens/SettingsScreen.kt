@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -85,10 +86,12 @@ import com.chose.unheard.ui.components.ThemedSwitchRow
 import com.chose.unheard.ui.components.ThemedTextField
 import com.chose.unheard.ui.components.YtmLoginWebViewDialog
 import com.chose.unheard.ui.components.glassAmbient
+import com.chose.unheard.ui.components.glassEdge
 import com.chose.unheard.ui.components.scaledCorner
 import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
+import com.chose.unheard.ui.theme.lerpFloat
 import com.chose.unheard.ui.theme.segment
 import com.chose.unheard.ui.theme.themedInteractivePress
 import java.util.Locale
@@ -101,7 +104,8 @@ internal enum class SettingsPage { APPEARANCE, HOME, PLAYER, LYRICS, MOTION, ACC
 /** Circle that grows out of the gear button until it covers the window. */
 private class CornerReveal(private val progress: Float, private val from: Offset) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val r = (hypot(size.width, size.height) * 1.05f * progress).coerceAtLeast(0.5f)
+        // Starts as large as the button it comes from.
+        val r = lerpFloat(24f * density.density, hypot(size.width, size.height) * 1.05f, progress)
         return Outline.Rounded(RoundRect(Rect(Offset(size.width - from.x, from.y), r), CornerRadius(r)))
     }
 }
@@ -142,7 +146,15 @@ internal fun SettingsScreen(
             targetState = page,
             transitionSpec = { UnheardMotion.directional(tokens.style, forward = targetState != null) },
             label = "settings_page",
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    // The page drifts in from the corner a little behind the edge that uncovers it.
+                    val t = segment(reveal(), 0.15f, 1f)
+                    alpha = t
+                    translationX = (1f - t) * 36.dp.toPx()
+                    translationY = (t - 1f) * 28.dp.toPx()
+                }
         ) { shown ->
             Column(Modifier.fillMaxSize().imePadding()) {
                 Row(
@@ -262,31 +274,35 @@ private fun DrawScope.drawPageGlyph(page: SettingsPage, c: Color) {
 private fun SettingsIndex(onOpenPage: (SettingsPage) -> Unit) {
     val tokens = LocalUnheardTokens.current
     val outer = scaledCorner(if (tokens.isExpressive) 26.dp else 12.dp)
-    val inner = scaledCorner(if (tokens.isExpressive) 6.dp else 4.dp)
+    // Liquid Glass parts the block into separate floating panes.
+    val inner = if (tokens.isGlass) outer else scaledCorner(if (tokens.isExpressive) 6.dp else 4.dp)
     SettingsPage.entries.forEachIndexed { index, page ->
         val interaction = remember { MutableInteractionSource() }
         val top = if (index == 0) outer else inner
         val bottom = if (index == SettingsPage.entries.lastIndex) outer else inner
+        val shape = RoundedCornerShape(top, top, bottom, bottom)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 3.dp)
+                .padding(bottom = if (tokens.isGlass) 9.dp else 3.dp)
                 .themedInteractivePress(tokens.style, interaction)
-                .background(
-                    if (tokens.isExpressive) tokens.cardSurface else tokens.cardSelectedSurface,
-                    RoundedCornerShape(top, top, bottom, bottom)
-                )
+                .background(if (tokens.isExpressive) tokens.cardSurface else tokens.cardSelectedSurface, shape)
+                .glassEdge(shape)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button) { onOpenPage(page) }
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .background(tokens.primaryFill, RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 16.dp else 10.dp)))
+                modifier = if (tokens.isGlass) {
+                    Modifier.size(44.dp).background(tokens.secondaryFill, CircleShape).glassEdge(CircleShape)
+                } else {
+                    Modifier
+                        .size(44.dp)
+                        .background(tokens.primaryFill, RoundedCornerShape(scaledCorner(if (tokens.isExpressive) 16.dp else 10.dp)))
+                }
             ) {
-                Canvas(Modifier.size(20.dp)) { drawPageGlyph(page, tokens.onPrimaryFill) }
+                Canvas(Modifier.size(20.dp)) { drawPageGlyph(page, if (tokens.isGlass) tokens.textPrimary else tokens.onPrimaryFill) }
             }
             Spacer(Modifier.width(16.dp))
             Column {

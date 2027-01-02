@@ -11,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
@@ -40,8 +39,8 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -58,6 +57,9 @@ import kotlin.math.ceil
 @Stable
 class GlassBackdrop(val layer: GraphicsLayer) : NestedScrollConnection {
     private var epoch by mutableIntStateOf(0)
+
+    /** Where the recording was made, so a surface can tell which part of it lies behind. */
+    internal var source: LayoutCoordinates? = null
 
     /** Makes the glass draw again. It is also called from draw blocks, which must not observe [epoch]. */
     fun refresh() = Snapshot.withoutReadObservation { epoch++ }
@@ -85,7 +87,7 @@ fun rememberGlassBackdrop(): GlassBackdrop? {
 fun Modifier.glassSource(backdrop: GlassBackdrop?): Modifier = if (backdrop == null) {
     this
 } else {
-    nestedScroll(backdrop).drawWithContent {
+    nestedScroll(backdrop).onPlaced { backdrop.source = it }.drawWithContent {
         backdrop.layer.record { this@drawWithContent.drawContent() }
         drawLayer(backdrop.layer)
         backdrop.refresh()
@@ -138,13 +140,17 @@ fun Modifier.liquidGlass(radius: Dp, solidness: () -> Float = { 0f }): Modifier 
     }
     val layer = rememberGraphicsLayer()
     val lens = remember(quality) { GlassLens(refracts = quality == GlassQuality.FULL) }
-    var origin by remember { mutableStateOf(Offset.Zero) }
+    val self = remember { arrayOfNulls<LayoutCoordinates>(1) }
     return this
-        .onGloballyPositioned { origin = it.positionInRoot() }
+        .onPlaced { self[0] = it }
         .drawBehind {
             val solid = solidness().coerceIn(0f, 1f)
             if (solid < 1f) {
                 backdrop.observe()
+                val from = backdrop.source?.takeIf { it.isAttached }
+                val own = self[0]?.takeIf { it.isAttached }
+                // Measured while drawing, because layers move without placing anything again.
+                val origin = if (from != null && own != null) from.localPositionOf(own, Offset.Zero) else Offset.Zero
                 with(lens) {
                     drawGlass(backdrop.layer, layer, origin, radius.toPx(), tokens.navSurface)
                 }

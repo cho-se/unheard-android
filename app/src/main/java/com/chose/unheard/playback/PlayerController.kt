@@ -338,6 +338,21 @@ class PlayerController(
         }
     }
 
+    /**
+     * Puts a song right after the current one. Starts it when nothing is loaded.
+     * Returns whether it really is the next one: with shuffle on, the player picks its place.
+     */
+    fun playNext(track: Track): Boolean {
+        val mc = controller
+        if (mc == null || mc.mediaItemCount == 0) {
+            playTracks(listOf(track))
+            return true
+        }
+        mc.addMediaItem(mc.currentMediaItemIndex + 1, trackToMediaItem(track))
+        syncFullSnapshot(mc)
+        return !mc.shuffleModeEnabled
+    }
+
     fun togglePlayPause() {
         val mc = controller
         if (mc == null) {

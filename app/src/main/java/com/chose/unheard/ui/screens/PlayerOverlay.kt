@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -46,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -68,7 +71,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
@@ -77,6 +83,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -98,22 +105,25 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.Track
 import com.chose.unheard.data.AccentMode
+import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.CoverShape
 import com.chose.unheard.data.SliderStyle
+import com.chose.unheard.data.UiSettings
 import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.playback.PlaybackUiState
 import com.chose.unheard.ui.LyricsUiState
 import com.chose.unheard.ui.components.AmbientShaderBackground
-import com.chose.unheard.ui.components.ChevronDownGlyph
 import com.chose.unheard.ui.components.FavoriteButton
 import com.chose.unheard.ui.components.IconTapTarget
+import com.chose.unheard.ui.components.LocalGlassBackdrop
 import com.chose.unheard.ui.components.MorphingPlayButton
 import com.chose.unheard.ui.components.PlayPauseGlyph
 import com.chose.unheard.ui.components.RepeatGlyph
@@ -121,15 +131,17 @@ import com.chose.unheard.ui.components.ShaderPalette
 import com.chose.unheard.ui.components.ShuffleGlyph
 import com.chose.unheard.ui.components.SizedArtworkImage
 import com.chose.unheard.ui.components.SkipTrackGlyph
-import com.chose.unheard.ui.components.SlidingSegmentedControl
 import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.artworkMemoryKey
 import com.chose.unheard.ui.components.drawHeartBurst
 import com.chose.unheard.ui.components.formatMillisToClock
+import com.chose.unheard.ui.components.glassRim
 import com.chose.unheard.ui.components.liquidGlass
+import com.chose.unheard.ui.components.rememberGlassBackdrop
 import com.chose.unheard.ui.components.scaledCorner
 import com.chose.unheard.ui.theme.LocalUiSettings
 import com.chose.unheard.ui.theme.LocalUnheardTokens
+import com.chose.unheard.ui.theme.UnheardDesignTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
 import com.chose.unheard.ui.theme.rememberElapsedTick
@@ -146,7 +158,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TWO_PI = (2.0 * PI).toFloat()
 
-private enum class FullPlayerPane { COVER, LYRICS, QUEUE }
+internal enum class FullPlayerPane { COVER, LYRICS, QUEUE }
 
 private fun PlaybackUiState.totalMs(): Long =
     durationMs.takeIf { it > 0L } ?: ((currentTrack?.durationSeconds?.toLong() ?: 0L) * 1000L)
@@ -189,7 +201,7 @@ internal fun PersistentMiniPlayerBar(
                 val p = sheet.progress()
                 compositingStrategy = CompositingStrategy.ModulateAlpha
                 translationY = -p * sheet.travelPx
-                alpha = 1f - segment(p, 0f, 0.25f)
+                alpha = 1f - segment(p, 0f, 0.34f)
             }
             .then(
                 when {
@@ -348,114 +360,114 @@ internal fun FullScreenPlayerOverlay(
                     clip = corner > 0.5f
                     if (clip) shape = RoundedCornerShape(topStart = corner, topEnd = corner, bottomEnd = 0f, bottomStart = 0f)
                 }
-                .drawBehind { drawRect(tokens.background, alpha = segment(sheet.progress(), 0f, 0.12f)) }
+                .drawBehind { drawRect(tokens.background, alpha = segment(sheet.progress(), 0f, 0.24f)) }
                 .onGloballyPositioned { anchor.sheetContent = it }
         ) {
-            AnimatedVisibility(
-                visible = shaderEnabled,
-                enter = fadeIn(UnheardMotion.fade(360)),
-                exit = fadeOut(UnheardMotion.fade(240)),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = segment(sheet.progress(), 0.1f, 0.85f) * ui.shaderStrength }
-            ) {
-                AmbientShaderBackground(
-                    style = tokens.style,
+            val backdrop = rememberGlassBackdrop()
+            if (tokens.isGlass) {
+                GlassStage(
+                    track = track,
+                    artUrl = hiArtUrl,
+                    sheet = sheet,
+                    backdrop = backdrop,
                     palette = palette,
-                    running = { sheet.progress() > 0.1f && !sheet.isDragging },
-                    modifier = Modifier.fillMaxSize()
+                    showArtwork = shaderEnabled,
+                    coverShown = activePane == FullPlayerPane.COVER,
                 )
+            } else {
+                AnimatedVisibility(
+                    visible = shaderEnabled,
+                    enter = fadeIn(UnheardMotion.fade(360)),
+                    exit = fadeOut(UnheardMotion.fade(240)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = segment(sheet.progress(), 0.1f, 0.85f) * ui.shaderStrength }
+                ) {
+                    AmbientShaderBackground(
+                        style = tokens.style,
+                        palette = palette,
+                        running = { sheet.progress() > 0.1f && !sheet.isMoving },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = segment(sheet.progress(), 0.35f, 0.85f) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    IconTapTarget(onClick = { sheet.collapse() }, onClickLabel = strings.backContentDesc) {
-                        ChevronDownGlyph(color = tokens.textPrimary, size = 24.dp)
-                    }
-                    SlidingSegmentedControl(
-                        labels = listOf(strings.playerTabCover, strings.playerTabLyrics, strings.playerTabQueue),
-                        selectedIndex = activePane.ordinal,
-                        onSelect = {
-                            val next = FullPlayerPane.entries[it]
-                            if (next != activePane) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activePane = next
-                            }
+            val selectPane: (FullPlayerPane) -> Unit = {
+                if (it != activePane) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    activePane = it
+                }
+            }
+            val scene = PlayerScene(
+                track = track,
+                artUrl = hiArtUrl,
+                sheet = sheet,
+                anchor = anchor,
+                playback = playback,
+                livePlayback = livePlayback,
+                accent = accent,
+                isFavorite = track.videoId in favoriteIds,
+                onToggleFavorite = { onToggleFavorite(track) },
+                onSeekToMs = onSeekToMs,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipPrevious = onSkipPrevious,
+                onSkipNext = onSkipNext,
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+            )
+            val headerInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + PlayerHeaderHeight
+
+            CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+                Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+                    AnimatedContent(
+                        targetState = activePane,
+                        transitionSpec = {
+                            UnheardMotion.directional(tokens.style, forward = targetState > initialState)
                         },
-                        container = Color.Black.copy(alpha = 0.34f),
-                        indicator = accent,
+                        label = "full_player_pane",
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    )
-                    Spacer(Modifier.size(48.dp))
-                }
+                            .onGloballyPositioned { anchor.paneRegion = it }
+                    ) { pane ->
+                        when (pane) {
+                            FullPlayerPane.COVER -> when (tokens.style) {
+                                AppThemeStyle.SIMPLE -> SimplePlayerPane(scene, headerInset)
+                                AppThemeStyle.EXPRESIVO -> ExpressivePlayerPane(scene, headerInset)
+                                AppThemeStyle.LIQUID_GLASS -> GlassPlayerPane(scene, headerInset)
+                            }
 
-                AnimatedContent(
-                    targetState = activePane,
-                    transitionSpec = {
-                        UnheardMotion.directional(tokens.style, forward = targetState > initialState)
-                    },
-                    label = "full_player_pane",
-                    modifier = Modifier
-                        .weight(1f)
-                        .onGloballyPositioned { anchor.paneRegion = it }
-                ) { pane ->
-                    when (pane) {
-                        FullPlayerPane.COVER -> FullPlayerCoverPane(
-                            track = track,
-                            artUrl = hiArtUrl,
-                            sheet = sheet,
-                            anchor = anchor,
-                            playback = playback,
-                            livePlayback = livePlayback,
-                            accent = accent,
-                            isFavorite = track.videoId in favoriteIds,
-                            onToggleFavorite = { onToggleFavorite(track) },
-                            onSeekToMs = onSeekToMs,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onSkipPrevious = onSkipPrevious,
-                            onSkipNext = onSkipNext,
-                            onToggleShuffle = onToggleShuffle,
-                            onCycleRepeat = onCycleRepeat,
-                        )
+                            FullPlayerPane.LYRICS -> Column(Modifier.fillMaxSize().padding(top = headerInset)) {
+                                LyricsView(
+                                    lyricsState = lyricsState,
+                                    livePlayback = livePlayback,
+                                    accent = accent,
+                                    onSeekToMs = onSeekToMs,
+                                    onToggleVote = onToggleLyricVote,
+                                    onSelectProvider = onSelectLyricProvider,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactTransportFooter(playback, accent, onTogglePlayPause, onSkipPrevious, onSkipNext)
+                            }
 
-                        FullPlayerPane.LYRICS -> Column(modifier = Modifier.fillMaxSize()) {
-                            LyricsView(
-                                lyricsState = lyricsState,
-                                livePlayback = livePlayback,
-                                accent = accent,
-                                onSeekToMs = onSeekToMs,
-                                onToggleVote = onToggleLyricVote,
-                                onSelectProvider = onSelectLyricProvider,
-                                modifier = Modifier.weight(1f)
-                            )
-                            CompactTransportFooter(playback, accent, onTogglePlayPause, onSkipPrevious, onSkipNext)
-                        }
-
-                        FullPlayerPane.QUEUE -> Column(modifier = Modifier.fillMaxSize()) {
-                            QueueList(
-                                playback = playback,
-                                favoriteIds = favoriteIds,
-                                onJumpToQueueIndex = onJumpToQueueIndex,
-                                onToggleFavorite = onToggleFavorite,
-                                modifier = Modifier.weight(1f)
-                            )
-                            CompactTransportFooter(playback, accent, onTogglePlayPause, onSkipPrevious, onSkipNext)
+                            FullPlayerPane.QUEUE -> Column(Modifier.fillMaxSize().padding(top = headerInset)) {
+                                QueueList(
+                                    playback = playback,
+                                    favoriteIds = favoriteIds,
+                                    onJumpToQueueIndex = onJumpToQueueIndex,
+                                    onToggleFavorite = onToggleFavorite,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactTransportFooter(playback, accent, onTogglePlayPause, onSkipPrevious, onSkipNext)
+                            }
                         }
                     }
+                    when (tokens.style) {
+                        AppThemeStyle.SIMPLE -> SimplePlayerTabs(activePane, selectPane, sheet)
+                        AppThemeStyle.LIQUID_GLASS -> GlassPlayerDock(scene, activePane, selectPane)
+                        AppThemeStyle.EXPRESIVO -> Unit
+                    }
                 }
+                PlayerHeader(scene, activePane, selectPane)
             }
         }
     }
@@ -521,9 +533,15 @@ private class CoverTurn(
 }
 
 /** Shared by the cover under the finger and the one flying away, so the handover is seamless. */
-private fun GraphicsLayerScope.poseAsThrownCard(x: Float, width: Float, expressive: Boolean) {
+private fun GraphicsLayerScope.poseAsThrownCard(x: Float, width: Float, tokens: UnheardDesignTokens) {
     val t = x / width
-    if (expressive) rotationZ += t * 11f
+    if (tokens.isGlass) {
+        // A pane of glass turns around its own axis instead of being tossed.
+        rotationY = -t * 42f
+        cameraDistance = 14f
+    } else if (tokens.isExpressive) {
+        rotationZ += t * 11f
+    }
     alpha *= 1f - (abs(t) / 1.15f).coerceIn(0f, 1f)
 }
 
@@ -534,7 +552,7 @@ private fun GraphicsLayerScope.poseAsThrownCard(x: Float, width: Float, expressi
  * likes the song.
  */
 @Composable
-private fun ConnectedCover(
+internal fun ConnectedCover(
     track: Track,
     artUrl: String,
     sheet: PlayerSheetState,
@@ -556,15 +574,17 @@ private fun ConnectedCover(
     val expressive = tokens.isExpressive
     val ui = LocalUiSettings.current
     val vinyl = ui.coverShape == CoverShape.VINYL
+    // Simple lets the picture run into the edges of the screen and melt into the page below it.
+    val bleeds = coverBleeds(tokens, ui)
     val coverRadius = when (ui.coverShape) {
-        CoverShape.AUTO -> tokens.coverRadius
+        CoverShape.AUTO -> if (bleeds) 0.dp else tokens.coverRadius
         CoverShape.ROUNDED -> 36.dp
         CoverShape.SQUARE -> 4.dp
         CoverShape.VINYL -> 1000.dp
     }
     val spinning = rememberUpdatedState(vinyl && isPlaying)
     // 0.4 turns on the shared clock keeps the wrap seamless: one lap every 16 seconds.
-    val spin = rememberFrameClock { spinning.value && sheet.isVisible && !sheet.isDragging }
+    val spin = rememberFrameClock { spinning.value && sheet.isVisible && !sheet.isMoving }
 
     val playScale = animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0.92f,
@@ -632,7 +652,7 @@ private fun ConnectedCover(
     val burstAt = remember { mutableStateOf(Offset.Zero) }
 
     Box(
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (bleeds) Alignment.TopCenter else Alignment.Center,
         modifier = modifier
             .then(if (!ui.doubleTapLike) Modifier else Modifier.pointerInput(Unit) {
                 detectTapGestures(
@@ -662,7 +682,7 @@ private fun ConnectedCover(
                 )
             })
     ) {
-        val coverSize = (LocalConfiguration.current.screenWidthDp.dp - 48.dp).coerceIn(220.dp, 400.dp)
+        val coverSize = playerCoverSize(bleeds)
         val lowUrl = track.bestThumbnailUrl(highRes = false)
         val miniKey = remember(lowUrl, density) {
             artworkMemoryKey(lowUrl, with(density) { MiniThumbSize.roundToPx().coerceAtLeast(64) })
@@ -693,15 +713,17 @@ private fun ConnectedCover(
                         val x = turn.swipe.value
                         val bloom = lerpFloat(if (expressive) 0.72f else 0.90f, 1f, enter)
                         val scale = lerpFloat(mini, slot.width, raw) / slot.width *
-                            lerpFloat(1f, playScale.value, p) * bloom
+                            (if (bleeds) 1f else lerpFloat(1f, playScale.value, p)) * bloom
                         scaleX = scale
                         scaleY = scale
-                        translationX = lerpFloat(miniX, slot.center.x, raw) - slot.center.x + x
+                        // Sideways it runs ahead, so the cover travels along an arc and not a straight line.
+                        val px = raw + 0.10f * sin(p * PI.toFloat())
+                        translationX = lerpFloat(miniX, slot.center.x, px) - slot.center.x + x
                         // The sheet around the cover is itself offset, so take that offset back out.
                         translationY = lerpFloat(miniY, slot.center.y, raw) - slot.center.y - (1f - p) * sheet.travelPx
                         alpha = segment(enter, 0f, 0.30f)
-                        if (expressive) rotationZ = (1f - enter) * turn.direction * 10f
-                        poseAsThrownCard(x, slot.width, expressive)
+                        if (tokens.style == AppThemeStyle.EXPRESIVO) rotationZ = (1f - enter) * turn.direction * 10f
+                        poseAsThrownCard(x, slot.width, tokens)
                         // Upright again by the time it is back in the mini player.
                         if (vinyl) rotationZ += (spin.floatValue * 0.4f * 57.29578f) % 360f * segment(p, 0.5f, 1f)
 
@@ -709,11 +731,19 @@ private fun ConnectedCover(
                         val corner = lerpFloat(tokens.thumbRadius.toPx(), fullCorner, p) / scale
                         shape = RoundedCornerShape(corner)
                         clip = true
+                        if (bleeds && p > 0.6f) compositingStrategy = CompositingStrategy.Offscreen
                     }
                     .background(tokens.secondaryFill)
                     .drawWithContent {
                         drawContent()
-                        if (vinyl) drawVinyl(segment(sheet.progress(), 0.5f, 1f), tokens.background)
+                        val arrived = segment(sheet.progress(), 0.5f, 1f)
+                        if (vinyl) drawVinyl(arrived, tokens.background)
+                        if (bleeds) {
+                            drawRect(Color.Black, alpha = (1f - playScale.value) * 5f * arrived)
+                            drawMelt(segment(sheet.progress(), 0.6f, 1f))
+                        } else if (tokens.isGlass && !vinyl && arrived > 0f) {
+                            drawCoverRim(coverRadius.toPx().coerceAtMost(size.width / 2f), arrived)
+                        }
                     }
             )
         }
@@ -736,15 +766,50 @@ private fun ConnectedCover(
                         scaleY = s
                         translationX = x
                         alpha = segment(sheet.progress(), 0.9f, 1f)
-                        poseAsThrownCard(x, size.width, expressive)
+                        poseAsThrownCard(x, size.width, tokens)
                         shape = RoundedCornerShape(coverRadius.toPx().coerceAtMost(size.width / 2f) / s)
                         clip = true
+                        if (bleeds) compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        if (bleeds) drawMelt(1f)
                     }
             )
         }
 
         Canvas(Modifier.matchParentSize()) { drawHeartBurst(burst.value, burstAt.value, accent()) }
     }
+}
+
+internal fun coverBleeds(tokens: UnheardDesignTokens, ui: UiSettings): Boolean =
+    tokens.style == AppThemeStyle.SIMPLE && ui.coverShape == CoverShape.AUTO
+
+/** Shared by everything that shows the big cover, so all of it comes from one decoded picture. */
+@Composable
+internal fun playerCoverSize(bleeds: Boolean): Dp {
+    val screen = LocalConfiguration.current.screenWidthDp.dp
+    return if (bleeds) screen.coerceIn(220.dp, 480.dp) else (screen - 48.dp).coerceIn(220.dp, 400.dp)
+}
+
+/** Erases the lower part of a picture little by little. Needs an offscreen layer. */
+private fun DrawScope.drawMelt(amount: Float) {
+    if (amount <= 0f) return
+    drawRect(
+        Brush.verticalGradient(0f to Color.Black, 0.58f to Color.Black, 1f to Color.Black.copy(alpha = 1f - amount)),
+        blendMode = BlendMode.DstIn
+    )
+}
+
+private fun DrawScope.drawCoverRim(radius: Float, amount: Float) {
+    val w = 1.5.dp.toPx()
+    drawRoundRect(
+        brush = glassRim(Color.White.copy(alpha = 0.42f * amount), size.height),
+        topLeft = Offset(w / 2f, w / 2f),
+        size = Size(size.width - w, size.height - w),
+        cornerRadius = CornerRadius((radius - w / 2f).coerceAtLeast(0f)),
+        style = Stroke(w)
+    )
 }
 
 /** Grooves and centre hole that turn a round cover into a picture disc. */
@@ -758,168 +823,12 @@ private fun DrawScope.drawVinyl(amount: Float, hole: Color) {
     drawCircle(hole, r * 0.055f, alpha = amount)
 }
 
-@Composable
-private fun FullPlayerCoverPane(
-    track: Track,
-    artUrl: String,
-    sheet: PlayerSheetState,
-    anchor: CoverAnchor,
-    playback: PlaybackUiState,
-    livePlayback: () -> PlaybackUiState,
-    accent: () -> Color,
-    isFavorite: Boolean,
-    onToggleFavorite: () -> Unit,
-    onSeekToMs: (Long) -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSkipPrevious: () -> Unit,
-    onSkipNext: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-) {
-    val tokens = LocalUnheardTokens.current
-
-    /** Later rows start later and travel further: the vertical parallax of the opening. */
-    fun Modifier.staged(from: Float, travel: Int): Modifier = graphicsLayer {
-        val t = segment(sheet.progress(), from, 0.98f)
-        alpha = t
-        translationY = (1f - t) * travel.dp.toPx()
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { anchor.pane = it }
-            .padding(horizontal = 24.dp)
-    ) {
-        ConnectedCover(
-            track = track,
-            artUrl = artUrl,
-            sheet = sheet,
-            anchor = anchor,
-            accent = accent,
-            isPlaying = playback.isPlaying || playback.isBuffering,
-            isFavorite = isFavorite,
-            queueIndex = playback.currentIndex,
-            onSkipPrevious = onSkipPrevious,
-            onSkipNext = onSkipNext,
-            onToggleFavorite = onToggleFavorite,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(vertical = 12.dp)
-        )
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .staged(from = 0.40f, travel = 24)
-        ) {
-            AnimatedContent(
-                targetState = track to playback.currentIndex,
-                contentKey = { it.first.videoId },
-                transitionSpec = {
-                    UnheardMotion.titleRoll(tokens.style, forward = targetState.second >= initialState.second)
-                },
-                label = "player_title",
-                modifier = Modifier.weight(1f)
-            ) { (shown, _) ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = shown.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = tokens.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = shown.artist,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = tokens.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            FavoriteButton(
-                isFavorite = isFavorite,
-                onToggle = onToggleFavorite,
-                size = 52.dp,
-                glyphSize = 26.dp
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .padding(top = 14.dp)
-                .staged(from = 0.46f, travel = 36)
-        ) {
-            PlayerScrubber(
-                livePlayback = livePlayback,
-                sheet = sheet,
-                accent = accent,
-                onSeekToMs = onSeekToMs
-            )
-        }
-
-        if (tokens.isExpressive) {
-            ExpressiveTransport(
-                playback = playback,
-                accent = accent,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipPrevious = onSkipPrevious,
-                onSkipNext = onSkipNext,
-                onToggleShuffle = onToggleShuffle,
-                onCycleRepeat = onCycleRepeat,
-                modifier = Modifier
-                    .staged(from = 0.52f, travel = 48)
-                    .padding(top = 8.dp, bottom = 12.dp)
-            )
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staged(from = 0.52f, travel = 48)
-                    .padding(top = 10.dp, bottom = 18.dp)
-            ) {
-                ToggleTransport(active = playback.shuffleEnabled, accent = accent, onClick = onToggleShuffle) { color ->
-                    ShuffleGlyph(color = color, size = 20.dp)
-                }
-                SkipTransport(isNext = false, onClick = onSkipPrevious)
-                MorphingPlayButton(
-                    isPlaying = playback.isPlaying,
-                    isBuffering = playback.isBuffering,
-                    onClick = onTogglePlayPause,
-                    size = 72.dp,
-                    fill = accent
-                )
-                SkipTransport(isNext = true, onClick = onSkipNext)
-                ToggleTransport(
-                    active = playback.repeatMode != Player.REPEAT_MODE_OFF,
-                    accent = accent,
-                    onClick = onCycleRepeat
-                ) { color ->
-                    RepeatGlyph(
-                        repeatOne = playback.repeatMode == Player.REPEAT_MODE_ONE,
-                        color = color,
-                        size = 20.dp
-                    )
-                }
-            }
-        }
-    }
-}
-
 /**
  * Connected button group: the pressed button swells and squeezes its neighbours. Widths are resolved
  * in the layout phase, so a press never recomposes the row.
  */
 @Composable
-private fun ExpressiveTransport(
+internal fun ExpressiveTransport(
     playback: PlaybackUiState,
     accent: () -> Color,
     onTogglePlayPause: () -> Unit,
@@ -1069,7 +978,7 @@ private fun TogglePill(
 }
 
 @Composable
-private fun SkipTransport(isNext: Boolean, onClick: () -> Unit) {
+internal fun SkipTransport(isNext: Boolean, onClick: () -> Unit) {
     val tokens = LocalUnheardTokens.current
     IconTapTarget(onClick = onClick, size = 58.dp) {
         SkipTrackGlyph(isNext = isNext, color = tokens.textPrimary, size = 24.dp)
@@ -1078,7 +987,7 @@ private fun SkipTransport(isNext: Boolean, onClick: () -> Unit) {
 
 /** Active state is shown by tint and by a dot, so it does not depend on colour alone. */
 @Composable
-private fun ToggleTransport(
+internal fun ToggleTransport(
     active: Boolean,
     accent: () -> Color,
     onClick: () -> Unit,
@@ -1107,7 +1016,7 @@ private fun ToggleTransport(
  * once per second.
  */
 @Composable
-private fun PlayerScrubber(
+internal fun PlayerScrubber(
     livePlayback: () -> PlaybackUiState,
     sheet: PlayerSheetState,
     accent: () -> Color,
@@ -1139,9 +1048,10 @@ private fun PlayerScrubber(
         label = "scrubber_wave"
     )
     val clock = rememberFrameClock {
-        waving.value && (flowing.value || scrubbing.value) && sheet.isVisible && !sheet.isDragging
+        waving.value && (flowing.value || scrubbing.value) && sheet.isVisible && !sheet.isMoving
     }
     val wave = remember { Path() }
+    val tube = remember { Path() }
 
     fun fraction(): Float =
         if (scrubbing.value) scrubFraction.floatValue else livePlayback().fractionAt(tick.longValue)
@@ -1249,7 +1159,37 @@ private fun PlayerScrubber(
                 drawPath(wave, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
-            if (ui.sliderStyle == SliderStyle.BAR) {
+            if (ui.sliderStyle == SliderStyle.AUTO && tokens.isGlass) {
+                // A tube with liquid inside: its surface ripples while music plays and it swells under the finger.
+                val h = lerpFloat(16.dp.toPx(), 28.dp.toPx(), s)
+                val top = midY - h / 2f
+                val r = CornerRadius(h / 2f)
+                tube.rewind()
+                tube.addRoundRect(RoundRect(0f, top, size.width, top + h, r))
+                drawRoundRect(Color.White.copy(alpha = 0.13f), Offset(0f, top), Size(size.width, h), r)
+                clipPath(tube) {
+                    wave.rewind()
+                    wave.moveTo(-1f, top)
+                    for (i in 0..8) {
+                        val y = i / 8f
+                        wave.lineTo(x + sin(y * 4.6f + phase) * 3.dp.toPx() * amplitude.value, top + h * y)
+                    }
+                    wave.lineTo(-1f, top + h)
+                    wave.close()
+                    drawPath(wave, color)
+                    drawRect(
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.38f), Color.Transparent), top, top + h * 0.55f
+                        ),
+                        Offset(0f, top),
+                        Size(size.width, h * 0.55f)
+                    )
+                }
+                drawRoundRect(
+                    glassRim(Color.White.copy(alpha = 0.30f), size.height),
+                    Offset(0f, top), Size(size.width, h), r, style = Stroke(1.dp.toPx())
+                )
+            } else if (ui.sliderStyle == SliderStyle.BAR) {
                 val h = lerpFloat(14.dp.toPx(), 24.dp.toPx(), s)
                 val r = CornerRadius(h / 2f)
                 drawRoundRect(rail, Offset(0f, midY - h / 2f), Size(size.width, h), r)
