@@ -398,6 +398,89 @@ fun TrackRowItem(
     }
 }
 
+/** Large cover for the recently played shelf, with the live equalizer while it is the current track. */
+@Composable
+fun RecentTrackCard(
+    track: Track,
+    isActiveTrack: Boolean,
+    isFavorite: Boolean,
+    onPlayClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalUnheardTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val side = 138.dp
+    val artUrl = remember(track) {
+        track.thumbnails.filter { it.width >= 260u }.minByOrNull { it.width }?.url
+            ?: track.bestThumbnailUrl(highRes = true)
+    }
+    Column(
+        modifier = modifier
+            .width(side)
+            .themedInteractivePress(tokens.style, interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onPlayClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(side)
+                .clip(RoundedCornerShape(if (tokens.isExpressive) 26.dp else 8.dp))
+                .background(tokens.secondaryFill)
+        ) {
+            SizedArtworkImage(
+                url = artUrl,
+                targetSize = side,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isActiveTrack) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                ) {
+                    EqualizerGlyph(color = tokens.primaryFill, size = 34.dp)
+                }
+            }
+            FavoriteButton(
+                isFavorite = isFavorite,
+                onToggle = onToggleFavorite,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+            )
+        }
+        Spacer(Modifier.height(9.dp))
+        Text(
+            text = track.title,
+            color = if (isActiveTrack) tokens.primaryFill else tokens.textPrimary,
+            fontFamily = tokens.headingFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = track.artist,
+            color = tokens.textSecondary,
+            fontFamily = tokens.bodyFont,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** Square shelf card, circular for artists, with a fixed caption height so shelves stay aligned. */
 @Composable
 fun CollectionCardItem(

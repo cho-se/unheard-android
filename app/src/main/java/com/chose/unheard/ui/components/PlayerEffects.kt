@@ -1,36 +1,38 @@
 package com.chose.unheard.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
 import com.chose.unheard.ui.theme.segment
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlinx.coroutines.delay
 
-private const val BLUR_STEPS = 6
+private const val BLUR_STEPS = 4
 
 /**
  * Blur in a few cached steps instead of a new radius per frame, so a whole gesture costs the GPU a
@@ -49,54 +51,6 @@ class FocusBlur(maxRadiusPx: Float, edge: TileMode) {
 fun rememberFocusBlur(maxRadius: Dp, edge: TileMode): FocusBlur {
     val density = LocalDensity.current
     return remember(density, maxRadius, edge) { FocusBlur(with(density) { maxRadius.toPx() }, edge) }
-}
-
-const val COOKIE_LOBES = 9
-private const val OUTLINE_POINTS = 120
-
-private inline fun polarPath(center: Offset, radius: (Float, Float, Float) -> Float): Path {
-    val path = Path()
-    for (i in 0 until OUTLINE_POINTS) {
-        val angle = (2.0 * PI * i / OUTLINE_POINTS).toFloat()
-        val c = cos(angle)
-        val s = sin(angle)
-        val r = radius(angle, c, s)
-        val x = center.x + c * r
-        val y = center.y + s * r
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-    }
-    path.close()
-    return path
-}
-
-/** Scalloped "cookie" whose lobes reach slightly past a square of side [size]. */
-fun cookieHaloPath(size: Size): Path {
-    val half = size.minDimension / 2f
-    return polarPath(Offset(size.width / 2f, size.height / 2f)) { angle, _, _ ->
-        half * (1.05f + 0.05f * cos(angle * COOKIE_LOBES))
-    }
-}
-
-/** Square cover outline at [progress] between a cookie (`0f`) and a rounded square (`1f`). */
-class CookieMorphShape(private val progress: Float, private val cornerPx: Float) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val half = size.minDimension / 2f
-        val corner = cornerPx.coerceIn(0f, half)
-        val flat = half - corner
-        val path = polarPath(Offset(size.width / 2f, size.height / 2f)) { angle, c, s ->
-            val ux = abs(c)
-            val uy = abs(s)
-            val edge = half / max(ux, uy)
-            val square = if (ux * edge > flat && uy * edge > flat) {
-                val sum = flat * (ux + uy)
-                sum + sqrt((sum * sum - 2f * flat * flat + corner * corner).coerceAtLeast(0f))
-            } else {
-                edge
-            }
-            lerpFloat(half * (0.94f + 0.06f * cos(angle * COOKIE_LOBES)), square, progress)
-        }
-        return Outline.Generic(path)
-    }
 }
 
 fun heartPath(w: Float, h: Float): Path = Path().apply {
@@ -149,4 +103,39 @@ fun DrawScope.drawHeartBurst(t: Float, at: Offset, color: Color) {
         }
         drawPath(heart, color, alpha = alpha)
     }
+}
+
+/**
+ * Entrance for content that shows up in a list: it rises while coming into focus, once per [key].
+ * It waits to be placed, because lazy lists compose items ahead of time while they are off screen.
+ * [blurred] can be turned off for children of something that is already blurring as a whole.
+ */
+@Composable
+fun Modifier.focusIn(key: Any, seen: MutableSet<Any>, order: Int = 0, blurred: Boolean = true): Modifier {
+    val fresh = remember(key) { key !in seen }
+    if (!fresh) return this
+    val style = LocalUnheardTokens.current.style
+    val blur = rememberFocusBlur(maxRadius = 9.dp, edge = TileMode.Decal)
+    val withBlur = remember(key) { blurred }
+    val focus = remember(key) { Animatable(0f) }
+    var placed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, placed) {
+        if (!placed) return@LaunchedEffect
+        delay(order * 45L)
+        focus.animateTo(1f, UnheardMotion.expand(style))
+    }
+    return this
+        .onPlaced {
+            placed = true
+            seen.add(key)
+        }
+        .graphicsLayer {
+            val t = focus.value
+            val s = lerpFloat(0.92f, 1f, t)
+            alpha = segment(t, 0f, 0.6f)
+            scaleX = s
+            scaleY = s
+            translationY = (1f - t) * 20.dp.toPx()
+            renderEffect = if (withBlur) blur.at(1f - t) else null
+        }
 }

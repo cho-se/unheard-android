@@ -2,11 +2,14 @@ package com.chose.unheard.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +48,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -75,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chose.unheard.BuildConfig
@@ -96,6 +102,7 @@ import com.chose.unheard.ui.components.CollectionCardItem
 import com.chose.unheard.ui.components.HomeSkeletonLoader
 import com.chose.unheard.ui.components.LocalIsAudioPlaying
 import com.chose.unheard.ui.components.PlaybackErrorBanner
+import com.chose.unheard.ui.components.RecentTrackCard
 import com.chose.unheard.ui.components.SearchGlyph
 import com.chose.unheard.ui.components.ShaderPalette
 import com.chose.unheard.ui.components.SlidingSegmentedControl
@@ -109,6 +116,7 @@ import com.chose.unheard.ui.components.ThemedTextField
 import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.YtmLoginWebViewDialog
 import com.chose.unheard.ui.components.extractPaletteFromArtworkUrl
+import com.chose.unheard.ui.components.focusIn
 import com.chose.unheard.ui.components.rememberFocusBlur
 import com.chose.unheard.ui.components.themedSurface
 import com.chose.unheard.ui.theme.LocalUnheardTokens
@@ -215,7 +223,9 @@ fun MainShellScreen(
     val tokens = remember(baseTokens, songAccent) {
         songAccent?.takeIf { baseTokens.isExpressive }?.let { baseTokens.tintedBy(it) } ?: baseTokens
     }
-    val contentBlur = rememberFocusBlur(maxRadius = 16.dp, edge = TileMode.Clamp)
+    // Lives here so that coming back to Home does not replay entrances already seen.
+    val homeSeen = remember { mutableSetOf<Any>() }
+    val contentBlur = rememberFocusBlur(maxRadius = 10.dp, edge = TileMode.Clamp)
     // Equalizers behind a moving or open player would force the blurred layer to redraw every frame.
     val isContentPlaying = remember(isAudioPlaying, sheet) { { isAudioPlaying() && !sheet.isVisible } }
 
@@ -286,6 +296,7 @@ fun MainShellScreen(
 
                                 MainTab.HOME -> HomeTabContent(
                                     homeState = homeState,
+                                    seen = homeSeen,
                                     prefs = prefs,
                                     recentTracks = recentTracks,
                                     activeTrackId = activeTrackId,
@@ -410,6 +421,7 @@ fun MainShellScreen(
 @Composable
 private fun HomeTabContent(
     homeState: HomeUiState,
+    seen: MutableSet<Any>,
     prefs: UserPreferencesState,
     recentTracks: List<Track>,
     activeTrackId: String?,
@@ -423,6 +435,8 @@ private fun HomeTabContent(
     val tokens = LocalUnheardTokens.current
     val strings = LocalStrings.current
     val pullState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    val placement = UnheardMotion.expand(tokens.style, IntOffset.VisibilityThreshold)
 
     val brandIcon = if (tokens.style == AppThemeStyle.EXPRESIVO) {
         R.drawable.ic_unheard_material
@@ -451,6 +465,7 @@ private fun HomeTabContent(
         modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(if (tokens.isExpressive) 30.dp else 26.dp),
             modifier = Modifier.fillMaxSize()
@@ -462,6 +477,16 @@ private fun HomeTabContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            // The header sinks and dissolves instead of being cut by the top edge.
+                            val gone = if (listState.firstVisibleItemIndex > 0) {
+                                1f
+                            } else {
+                                segment(listState.firstVisibleItemScrollOffset.toFloat(), 0f, size.height)
+                            }
+                            alpha = 1f - gone
+                            translationY = gone * size.height * 0.45f
+                        }
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -519,16 +544,17 @@ private fun HomeTabContent(
                 }
             }
 
-            // Recently Played (compact 4-row horizontal columns)
             if (recentTracks.isNotEmpty()) {
                 item(key = "home_recently_played") {
-                    QuickPicksHorizontalShelf(
+                    RecentlyPlayedShelf(
                         title = strings.homeRecentlyPlayed,
                         tracks = recentTracks.take(12),
+                        seen = seen,
                         activeTrackId = activeTrackId,
                         favoriteIds = favoriteIds,
                         onPlayTrack = { track -> onPlayTrack(track, recentTracks) },
                         onToggleFavorite = onToggleFavorite,
+                        modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = placement)
                     )
                 }
             }
@@ -536,7 +562,7 @@ private fun HomeTabContent(
             // Initial Skeleton Shimmer State (replaces blank screen / giant empty gap)
             if (homeState.isLoading && nonEmptySections.isEmpty()) {
                 item(key = "home_skeleton") {
-                    HomeSkeletonLoader()
+                    HomeSkeletonLoader(Modifier.animateItem(placementSpec = placement))
                 }
             } else if (homeState.hasError && nonEmptySections.isEmpty()) {
                 item(key = "home_offline_retry") {
@@ -564,11 +590,19 @@ private fun HomeTabContent(
                     if (index == 0) strings.homeQuickPicks else "YouTube Music"
                 }
 
-                Column(modifier = Modifier.fillMaxWidth()) {
+                val shelfKey = "shelf_${section.title}_$index"
+                Column(
+                    modifier = Modifier
+                        .animateItem(fadeInSpec = null, placementSpec = placement)
+                        .fillMaxWidth()
+                        .focusIn(shelfKey, seen, order = index.coerceAtMost(3))
+                ) {
                     if (section.tracks.isNotEmpty()) {
                         QuickPicksHorizontalShelf(
                             title = headerLabel,
                             tracks = section.tracks.take(16),
+                            shelfKey = shelfKey,
+                            seen = seen,
                             activeTrackId = activeTrackId,
                             favoriteIds = favoriteIds,
                             onPlayTrack = { track -> onPlayTrack(track, emptyList()) },
@@ -591,18 +625,79 @@ private fun HomeTabContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = section.collections,
-                                key = { "${it.browseId}_${it.title}" }
-                            ) { col ->
+                                key = { _, it -> "${it.browseId}_${it.title}" }
+                            ) { position, col ->
                                 CollectionCardItem(
                                     item = col,
-                                    onClick = { onOpenCollection(col) }
+                                    onClick = { onOpenCollection(col) },
+                                    modifier = Modifier.focusIn(
+                                        key = "$shelfKey/${col.browseId}_${col.title}",
+                                        seen = seen,
+                                        order = position.coerceAtMost(3),
+                                        blurred = shelfKey in seen
+                                    )
                                 )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Recently played covers. A song that has just been played comes into focus at the front while the
+ * others slide aside to make room for it.
+ */
+@Composable
+private fun RecentlyPlayedShelf(
+    title: String,
+    tracks: List<Track>,
+    seen: MutableSet<Any>,
+    activeTrackId: String?,
+    favoriteIds: Set<String>,
+    onPlayTrack: (Track) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val placement = UnheardMotion.expand(LocalUnheardTokens.current.style, IntOffset.VisibilityThreshold)
+    val rowState = rememberLazyListState()
+    val firstId = tracks.first().videoId
+    val lastFirstId = remember { arrayOf(firstId) }
+    SideEffect {
+        if (lastFirstId[0] != firstId) {
+            lastFirstId[0] = firstId
+            // Lazy rows hold on to the old first item by key, which would leave the new one off screen.
+            if (rowState.firstVisibleItemIndex == 0) rowState.requestScrollToItem(0)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.padding(horizontal = 16.dp).focusIn("recent_title", seen)) {
+            ThemedSectionBadge(text = title)
+        }
+        Spacer(Modifier.height(12.dp))
+        LazyRow(
+            state = rowState,
+            flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(items = tracks, key = { _, track -> track.videoId }) { index, track ->
+                RecentTrackCard(
+                    track = track,
+                    isActiveTrack = track.videoId == activeTrackId,
+                    isFavorite = track.videoId in favoriteIds,
+                    onPlayClick = { onPlayTrack(track) },
+                    onToggleFavorite = { onToggleFavorite(track) },
+                    modifier = Modifier
+                        .animateItem(fadeInSpec = null, placementSpec = placement)
+                        .focusIn("recent/${track.videoId}", seen, order = index.coerceAtMost(3))
+                )
             }
         }
     }
@@ -615,6 +710,8 @@ private fun HomeTabContent(
 private fun QuickPicksHorizontalShelf(
     title: String,
     tracks: List<Track>,
+    shelfKey: String,
+    seen: MutableSet<Any>,
     activeTrackId: String?,
     favoriteIds: Set<String>,
     onPlayTrack: (Track) -> Unit,
@@ -636,7 +733,10 @@ private fun QuickPicksHorizontalShelf(
         }
         Spacer(Modifier.height(12.dp))
 
+        val rowState = rememberLazyListState()
         LazyRow(
+            state = rowState,
+            flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start),
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
@@ -658,7 +758,14 @@ private fun QuickPicksHorizontalShelf(
                             onToggleFavorite = { onToggleFavorite(track) },
                             index = row,
                             count = group.size,
-                            showDuration = false
+                            showDuration = false,
+                            // The first columns rise inside a shelf that is already coming into focus.
+                            modifier = Modifier.focusIn(
+                                key = "$shelfKey/${track.videoId}",
+                                seen = seen,
+                                order = row,
+                                blurred = shelfKey in seen
+                            )
                         )
                     }
                 }

@@ -64,7 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -74,7 +73,6 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -101,14 +99,12 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.chose.unheard.core.LyricSourceProvider
 import com.chose.unheard.core.Track
-import com.chose.unheard.data.AppThemeStyle
 import com.chose.unheard.data.bestThumbnailUrl
 import com.chose.unheard.i18n.LocalStrings
 import com.chose.unheard.playback.PlaybackUiState
 import com.chose.unheard.ui.LyricsUiState
 import com.chose.unheard.ui.components.AmbientShaderBackground
 import com.chose.unheard.ui.components.ChevronDownGlyph
-import com.chose.unheard.ui.components.CookieMorphShape
 import com.chose.unheard.ui.components.FavoriteButton
 import com.chose.unheard.ui.components.IconTapTarget
 import com.chose.unheard.ui.components.MorphingPlayButton
@@ -121,10 +117,8 @@ import com.chose.unheard.ui.components.SkipTrackGlyph
 import com.chose.unheard.ui.components.SlidingSegmentedControl
 import com.chose.unheard.ui.components.TrackRowItem
 import com.chose.unheard.ui.components.artworkMemoryKey
-import com.chose.unheard.ui.components.cookieHaloPath
 import com.chose.unheard.ui.components.drawHeartBurst
 import com.chose.unheard.ui.components.formatMillisToClock
-import com.chose.unheard.ui.components.rememberFocusBlur
 import com.chose.unheard.ui.theme.LocalUnheardTokens
 import com.chose.unheard.ui.theme.UnheardMotion
 import com.chose.unheard.ui.theme.lerpFloat
@@ -508,8 +502,8 @@ private fun GraphicsLayerScope.poseAsThrownCard(x: Float, width: Float, expressi
 /**
  * The big cover. One layer carries it continuously from the mini player's thumbnail to its slot
  * (position, size and corner radius), plus the play/pause scale and the finger-bound track swipe.
- * On a song change the old cover is thrown aside and the new one blooms underneath it; in Expresivo
- * it grows out of a cookie shape. Double tap likes the song.
+ * On a song change the old cover is thrown aside and the new one grows underneath it. Double tap
+ * likes the song.
  */
 @Composable
 private fun ConnectedCover(
@@ -630,8 +624,6 @@ private fun ConnectedCover(
             }
     ) {
         val coverSize = (LocalConfiguration.current.screenWidthDp.dp - 48.dp).coerceIn(220.dp, 400.dp)
-        if (expressive) CookieHalo(sheet = sheet, accent = accent, isPlaying = isPlaying)
-
         val lowUrl = track.bestThumbnailUrl(highRes = false)
         val miniKey = remember(lowUrl, density) {
             artworkMemoryKey(lowUrl, with(density) { MiniThumbSize.roundToPx().coerceAtLeast(64) })
@@ -660,7 +652,7 @@ private fun ConnectedCover(
 
                         val enter = turn.entrance.value
                         val x = turn.swipe.value
-                        val bloom = lerpFloat(if (expressive) 0.58f else 0.90f, 1f, enter)
+                        val bloom = lerpFloat(if (expressive) 0.72f else 0.90f, 1f, enter)
                         val scale = lerpFloat(mini, slot.width, raw) / slot.width *
                             lerpFloat(1f, playScale.value, p) * bloom
                         scaleX = scale
@@ -669,17 +661,11 @@ private fun ConnectedCover(
                         // The sheet around the cover is itself offset, so take that offset back out.
                         translationY = lerpFloat(miniY, slot.center.y, raw) - slot.center.y - (1f - p) * sheet.travelPx
                         alpha = segment(enter, 0f, 0.30f)
-                        if (expressive) rotationZ = (1f - enter) * turn.direction * 42f
+                        if (expressive) rotationZ = (1f - enter) * turn.direction * 10f
                         poseAsThrownCard(x, slot.width, expressive)
 
                         val corner = lerpFloat(tokens.thumbRadius.toPx(), tokens.coverRadius.toPx(), p) / scale
-                        val squareness = segment(enter, 0.30f, 0.98f)
-                        // Arbitrary outlines are only paid for during the bloom itself.
-                        shape = if (expressive && squareness < 1f) {
-                            CookieMorphShape(squareness, corner)
-                        } else {
-                            RoundedCornerShape(corner)
-                        }
+                        shape = RoundedCornerShape(corner)
                         clip = true
                     }
                     .background(tokens.secondaryFill)
@@ -715,35 +701,6 @@ private fun ConnectedCover(
     }
 }
 
-// Degrees per clock second. One wrap of the frame clock is then a whole number of lobes.
-private const val HALO_SPIN = 5.7295780f
-
-/** Scalloped halo that turns slowly behind the cover while music plays and hides under it on pause. */
-@Composable
-private fun CookieHalo(sheet: PlayerSheetState, accent: () -> Color, isPlaying: Boolean) {
-    val clock = rememberFrameClock { isPlaying && sheet.isVisible && !sheet.isDragging }
-    val reach = animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = UnheardMotion.expand(AppThemeStyle.EXPRESIVO),
-        label = "halo_reach"
-    )
-    Spacer(
-        Modifier
-            .aspectRatio(1f)
-            .graphicsLayer {
-                val s = lerpFloat(0.80f, 1f, reach.value)
-                scaleX = s
-                scaleY = s
-                rotationZ = clock.floatValue * HALO_SPIN
-                alpha = segment(sheet.progress(), 0.70f, 1f) * 0.34f
-            }
-            .drawWithCache {
-                val path = cookieHaloPath(size)
-                onDrawBehind { drawPath(path, accent()) }
-            }
-    )
-}
-
 @Composable
 private fun FullPlayerCoverPane(
     track: Track,
@@ -763,13 +720,11 @@ private fun FullPlayerCoverPane(
     onCycleRepeat: () -> Unit,
 ) {
     val tokens = LocalUnheardTokens.current
-    val controlsBlur = rememberFocusBlur(maxRadius = 14.dp, edge = TileMode.Decal)
 
-    /** Later rows start later, travel further and melt out of focus: the parallax of the sheet. */
+    /** Later rows start later and travel further: the vertical parallax of the opening. */
     fun Modifier.staged(from: Float, travel: Int): Modifier = graphicsLayer {
         val t = segment(sheet.progress(), from, 0.98f)
         alpha = t
-        renderEffect = controlsBlur.at(1f - t)
         translationY = (1f - t) * travel.dp.toPx()
     }
 
