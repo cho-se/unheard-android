@@ -120,6 +120,7 @@ fun DrawScope.drawHeartBurst(t: Float, at: Offset, color: Color) {
     val k = pop - 1f
     val popScale = 1f + 2.7f * k * k * k + 1.7f * k * k
     val leave = segment(t, 0.62f, 1f)
+    val rise = leave * 46.dp.toPx()
     val alpha = 1f - leave
 
     val spread = UnheardMotion.Editorial.transform(segment(t, 0.08f, 0.85f))
@@ -137,7 +138,7 @@ fun DrawScope.drawHeartBurst(t: Float, at: Offset, color: Color) {
     }
 
     withTransform({
-        translate(at.x - side / 2f, at.y - side / 2f - leave * 46.dp.toPx())
+        translate(at.x - side / 2f, at.y - side / 2f - rise)
         rotate(lerpFloat(-16f, 0f, pop) + leave * 8f, Offset(side / 2f, side / 2f))
         val s = (popScale + leave * 0.15f).coerceAtLeast(0.01f)
         scale(s, s, Offset(side / 2f, side / 2f))
